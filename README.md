@@ -2,7 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods. It scans one patch or a whole folder and repairs common armor export bugs without requiring Blender or Python to be installed:
+![HD2 Dismember Guard — Before / After](docs/banner_dismember_guard.png)
+
+A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods and `.zip` (including Arsenal-format) mod archives. It scans a patch, archive, or whole folder and repairs common armor export bugs without requiring Blender or Python to be installed:
 
 - missing dismemberment fallback bone streams;
 - cross-cut vertices bound to shaders without `BI1/BI2` variants (`alphaclip+`, etc.);
@@ -15,8 +17,9 @@ A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods. I
 - **Dismemberment anti-stretch (default on)**: rebuilds `bone_index[1]` (fallback bone indices) + `bone_index[2]` (`vec4_uint32` mask), skipping `MGibs` gore sections.
 - **Clamp non-BI2 shaders in `g0` (default on)**: for `alphaclip+` / `alphaclip` / `translucent` / `basic` / `emissive` / `scope` sections that have no `BI1/BI2` variants, clamps cross-cut bone indices directly in `bone_index[0]` without changing the vertex stride.
 - **LOD1–3 shift repair (default on)**: only when `LOD1..3` share the same vertex count and index count with `LOD0` but the bounding box shifted by more than `0.05 m`, syncs `LOD0`'s VB/IB/`BI[0]` to the shifted LODs.
+- **ZIP / Arsenal archive support**: directly scans and repairs `.patch_*` triplets inside `.zip` archives (including Arsenal-format packages and nested folders), while preserving untouched entries such as `manifest.json`, icons, directory layout, and compression method. Unrelated `.zip` files without patches are safely skipped.
 - **Batch GUI and CLI**:
-  - GUI supports drag-and-drop onto the EXE / `Launch_HD2_ArmorPatchFixer.bat`, adding files or folders, recursive scanning, separate-output or in-place mode (automatic backup to `backup_<timestamp>/`), scan-only preview, progress, stop, log saving and opening the output folder.
+  - GUI supports drag-and-drop onto the EXE / `Launch_HD2_ArmorPatchFixer.bat`, adding `.patch_*` / `.zip` files or folders, recursive scanning, separate-output or in-place mode (automatic backup to `backup_<timestamp>/`), scan-only preview, progress, stop, log saving and opening the output folder.
   - CLI supports `--cli --dry-run`, `-r`, `-o`, `--in-place`, `--mode`, and per-fix toggles.
 - **Bilingual UI**: follows the system language and switches live between `中文 / EN`.
 - **Dark mode**: follows the Windows dark/light setting at startup and can be toggled in the top-right corner (`夜间 / 浅色`); the title bar follows the theme too. Uses a CJK-capable system font (prefers `Microsoft YaHei UI`).
@@ -40,13 +43,16 @@ A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods. I
 ## Quick Start
 
 ### Graphical Interface (Windows)
-- Add `.patch_*` files / folders, choose separate output or in-place overwrite, then click **Scan (Dry Run)** or **Batch Fix**.
-- When in-place overwrite is selected, the original triplet (`.patch_*`, `.gpu_resources`, `.stream`) is backed up to `backup_<timestamp>/` before writing.
+- Add `.patch_*` / `.zip` files or folders, choose separate output or in-place overwrite, then click **Scan (Dry Run)** or **Batch Fix**.
+- When in-place overwrite is selected, the original triplet (`.patch_*`, `.gpu_resources`, `.stream`) or `.zip` archive is backed up to `backup_<timestamp>/` before writing.
 
 ### Command Line
 ```powershell
 # Scan only (no files modified)
 .\HD2_Armor_Patch_Fixer.exe --cli --dry-run "D:\Mods\armor_folder"
+
+# Fix an Arsenal / mod ZIP archive directly
+.\HD2_Armor_Patch_Fixer.exe --cli -o "D:\Mods\fixed" "D:\Mods\MyArmorMod.zip"
 
 # Batch fix to an output directory (including subfolders)
 .\HD2_Armor_Patch_Fixer.exe --cli -r -o "D:\Mods\fixed" "D:\Mods\armor_folder"

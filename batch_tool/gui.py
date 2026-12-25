@@ -19,15 +19,22 @@ if _ADDON.is_dir() and str(_ADDON) not in sys.path:
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from processor import BatchOptions, PatchResult, discover_patches, process_batch
+from processor import (
+    BatchOptions,
+    PatchResult,
+    discover_patches,
+    is_zip_file,
+    list_zip_patch_members,
+    process_batch,
+)
 
 APP_VERSION = "0.1.2"
 
 _TEXT = {
     "zh": {
         "title": f"HD2 护甲补丁批处理器 v{APP_VERSION}",
-        "inputs": "输入补丁文件 / 文件夹（支持启动时拖放文件到此 EXE）",
-        "add_files": "添加补丁...",
+        "inputs": "输入补丁文件 / Arsenal ZIP / 文件夹（支持启动时拖放到此 EXE）",
+        "add_files": "添加补丁 / ZIP...",
         "add_folder": "添加文件夹...",
         "remove": "移除选中",
         "clear": "清空列表",
@@ -49,8 +56,8 @@ _TEXT = {
         "stop": "停止",
         "save_log": "保存日志...",
         "open_out": "打开输出目录",
-        "empty_hint": "请先添加至少一个 .patch_* 文件或文件夹。",
-        "ready": "就绪 — 添加 .patch_* 文件或文件夹后点击「扫描预览」或「开始批量修复」。",
+        "empty_hint": "请先添加至少一个 .patch_*、含补丁的 .zip 或文件夹。",
+        "ready": "就绪 — 添加 .patch_*、Arsenal .zip 或文件夹后点击「扫描预览」或「开始批量修复」。",
         "running_scan": "正在扫描...",
         "running_fix": "正在批量修复...",
         "done_scan": "扫描完成：{tot} 个补丁，需修复 {need} 个（断肢 {d} unit / {v} 顶点，LOD {l}，警告 {w}，错误 {e}）",
@@ -64,8 +71,8 @@ _TEXT = {
     },
     "en": {
         "title": f"HD2 Armor Patch Batch Fixer v{APP_VERSION}",
-        "inputs": "Input .patch_* files / folders (supports drag-and-drop onto the EXE)",
-        "add_files": "Add Patches...",
+        "inputs": "Input .patch_* / Arsenal .zip / folders (supports drag-and-drop onto the EXE)",
+        "add_files": "Add Patches / ZIP...",
         "add_folder": "Add Folder...",
         "remove": "Remove",
         "clear": "Clear",
@@ -87,8 +94,8 @@ _TEXT = {
         "stop": "Stop",
         "save_log": "Save Log...",
         "open_out": "Open Output",
-        "empty_hint": "Please add at least one .patch_* file or folder first.",
-        "ready": "Ready — add .patch_* files or folders, then click Scan or Batch Fix.",
+        "empty_hint": "Please add at least one .patch_*, patch-bearing .zip, or folder first.",
+        "ready": "Ready — add .patch_*, Arsenal .zip, or folders, then click Scan or Batch Fix.",
         "running_scan": "Scanning...",
         "running_fix": "Fixing...",
         "done_scan": "Scan done: {tot} patch(es), {need} need fix (dismember {d} units / {v} verts, LOD {l}, {w} warn, {e} err)",
@@ -216,6 +223,8 @@ def _format_result(r: PatchResult) -> list[str]:
         return lines
     tag = {"fixed": "FIXED  ", "ok": "NEEDS  ", "skipped": "SKIPPED"}.get(r.status, r.status.upper())
     parts = [f"units={r.units_scanned}"]
+    if r.zip_patches_total:
+        parts.insert(0, f"zip={r.zip_patches_changed}/{r.zip_patches_total}")
     if r.dismember_patched or r.verts_flagged:
         parts.append(f"dismember={r.dismember_patched}({r.verts_flagged}v)")
     if r.lod_fixed_units:
@@ -226,6 +235,8 @@ def _format_result(r: PatchResult) -> list[str]:
     lines.append(f"[{tag}] {r.path.name}  {' '.join(parts)}{extra}")
     if r.backup_dir:
         lines.append(f"          backup: {r.backup_dir}")
+    for note in r.inner_notes:
+        lines.append(f"          [ZIP]   {note}")
     for er in r.extra_results:
         if er.lod_fixed:
             lines.append(f"          [LOD]   unit={er.unit_id:016x} synced LOD{er.lod_fixed} -> LOD0 (max shift {er.lod_shift_m:.3f} m)")
@@ -603,8 +614,12 @@ class BatchApp:
             if p.resolve() not in existing:
                 self.patch_paths.append(p)
                 existing.add(p.resolve())
-                gpu_ok = Path(str(p) + ".gpu_resources").is_file()
-                label = str(p) if gpu_ok else f"{p}  [{self._t('no_triplet')}]"
+                if is_zip_file(p):
+                    n_inner = len(list_zip_patch_members(p))
+                    label = f"{p}  [ZIP: {n_inner} patch]"
+                else:
+                    gpu_ok = Path(str(p) + ".gpu_resources").is_file()
+                    label = str(p) if gpu_ok else f"{p}  [{self._t('no_triplet')}]"
                 self.listbox.insert("end", label)
         if len(raw_paths) == 1 and Path(raw_paths[0]).is_dir():
             self.common_base = Path(raw_paths[0])
@@ -615,7 +630,15 @@ class BatchApp:
             self.var_outdir.set(str(d / f"{d.name}_fixed"))
 
     def _on_add_files(self) -> None:
-        files = filedialog.askopenfilenames(title=self._t("add_files"), filetypes=[("HD2 Patch", "*.patch_*"), ("All", "*.*")])
+        files = filedialog.askopenfilenames(
+            title=self._t("add_files"),
+            filetypes=[
+                ("HD2 Patch / ZIP", "*.patch_* *.zip"),
+                ("HD2 Patch", "*.patch_*"),
+                ("ZIP Archive", "*.zip"),
+                ("All", "*.*"),
+            ],
+        )
         if files:
             self._add_inputs(list(files))
 
@@ -763,7 +786,7 @@ def _ensure_std_streams() -> None:
 def _run_cli(args: argparse.Namespace) -> int:
     paths = discover_patches(args.inputs, recursive=args.recursive)
     if not paths:
-        _safe_print("No .patch_* files found.")
+        _safe_print("No .patch_* files or patch-bearing .zip archives found.")
         return 1
     opts = BatchOptions(
         fix_dismember=not args.no_dismember,
@@ -801,7 +824,7 @@ def main() -> int:
         _attach_parent_console()
     _ensure_std_streams()
     parser = argparse.ArgumentParser(description="HD2 Armor Patch Batch Fixer")
-    parser.add_argument("inputs", nargs="*", help=".patch_* files or folders")
+    parser.add_argument("inputs", nargs="*", help=".patch_* files, patch-bearing .zip archives, or folders")
     parser.add_argument("--cli", action="store_true", help="Run headless in terminal")
     parser.add_argument("--dry-run", action="store_true", help="Scan only without writing files")
     parser.add_argument("-r", "--recursive", action="store_true", help="Scan subfolders")

@@ -2,7 +2,9 @@
 
 [English](README.md) | 简体中文
 
-面向《绝地潜兵2》(Helldivers 2) 的无损护甲 `.patch_*` 模组批量修复工具。无需安装 Blender 或 Python，扫描单个补丁或整个文件夹即可修复常见的护甲导出问题：
+![HD2 Dismember Guard — 修复前后对比](docs/banner_dismember_guard.png)
+
+面向《绝地潜兵2》(Helldivers 2) 的无损护甲 `.patch_*` 与 `.zip`（含 Arsenal 格式）模组批量修复工具。无需安装 Blender 或 Python，扫描单个补丁、压缩包或整个文件夹即可修复常见的护甲导出问题：
 
 - 断肢后顶点拉丝（缺少 `bone_index[1]` 回退骨 + `bone_index[2]` 掩码流）；
 - 断口顶点绑在无 `BI1/BI2` 变体的着色器上（`alphaclip+` 等）；
@@ -15,8 +17,9 @@
 - **断肢防拉丝（默认开启）**：自动重建 `bone_index[1]`（回退骨）+ `bone_index[2]`（`vec4_uint32` 掩码），跳过 `MGibs` 血肉断面。
 - **无 BI2 着色器改写 `g0` 防拉丝（默认开启）**：对 `alphaclip+` / `alphaclip` / `translucent` / `basic` / `emissive` / `scope` 等无 `BI1/BI2` 变体的面段，直接在 `bone_index[0]` 切回安全骨，不增加顶点步长。
 - **LOD1–3 偏移修复（默认开启）**：仅当 `LOD1..3` 与 `LOD0` 顶点数及索引数相同但包围盒偏移超过 `0.05 m` 时，自动把 `LOD0` 的 VB/IB/`BI[0]` 同步到偏移的 `LOD1..3`。
+- **支持直接读取 `.zip` / Arsenal 压缩包**：可直接扫描并修复 `.zip`（含 Arsenal 模组包及多层子目录）内的 `.patch_*` 三件套，保留 `manifest.json`、图标、目录结构与原有压缩方式等其余文件不变；不含补丁的普通 zip 会自动跳过。
 - **批量界面 + 命令行**：
-  - 界面支持拖放文件到 EXE / `Launch_HD2_ArmorPatchFixer.bat`、添加文件或文件夹、递归扫描、独立输出或原地覆盖（自动备份到同级 `backup_时间戳/`）、只读扫描预览、进度、停止、保存日志、打开输出目录。
+  - 界面支持拖放文件到 EXE / `Launch_HD2_ArmorPatchFixer.bat`、添加 `.patch_*` / `.zip` 文件或文件夹、递归扫描、独立输出或原地覆盖（自动备份到同级 `backup_时间戳/`）、只读扫描预览、进度、停止、保存日志、打开输出目录。
   - 命令行支持 `--cli --dry-run`、`-r`、`-o`、`--in-place`、`--mode` 以及各项修复开关。
 - **中英文界面**：自动跟随系统语言，右上角一键切换 `中文 / EN`。
 - **夜间模式**：启动时跟随 Windows 深色 / 浅色设置，右上角可一键切换 `夜间 / 浅色`；标题栏也随之切换。界面字体自动选择系统可用的中文字体（优先 `Microsoft YaHei UI`）。
@@ -40,13 +43,16 @@
 ## 快速上手
 
 ### 图形界面（Windows）
-- 添加 `.patch_*` 文件 / 文件夹，选择输出到独立文件夹或原地覆盖，然后点击「扫描预览（不修改）」或「开始批量修复」。
-- 选择原地覆盖时，会在写入前自动把原三件套（`.patch_*`、`.gpu_resources`、`.stream`）备份到同级 `backup_时间戳/`。
+- 添加 `.patch_*` / `.zip` 文件或文件夹，选择输出到独立文件夹或原地覆盖，然后点击「扫描预览（不修改）」或「开始批量修复」。
+- 选择原地覆盖时，会在写入前自动把原三件套（`.patch_*`、`.gpu_resources`、`.stream`）或 `.zip` 压缩包备份到同级 `backup_时间戳/`。
 
 ### 命令行
 ```powershell
 # 只读扫描（不修改文件）
 .\HD2_Armor_Patch_Fixer.exe --cli --dry-run "D:\Mods\armor_folder"
+
+# 直接修复 Arsenal / 模组 ZIP 压缩包
+.\HD2_Armor_Patch_Fixer.exe --cli -o "D:\Mods\fixed" "D:\Mods\MyArmorMod.zip"
 
 # 批量修复到指定目录（含子文件夹）
 .\HD2_Armor_Patch_Fixer.exe --cli -r -o "D:\Mods\fixed" "D:\Mods\armor_folder"
