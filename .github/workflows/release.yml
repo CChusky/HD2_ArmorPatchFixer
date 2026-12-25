@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build standalone HD2_Armor_Patch_Fixer.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name HD2_Armor_Patch_Fixer `
+            --paths "batch_tool" --paths "addon" `
+            batch_tool/gui.py
+
+      - name: Package release ZIP
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME } else { 'dev' }
+          $stage = Join-Path $PWD 'build\release_stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'dist\HD2_Armor_Patch_Fixer.exe' (Join-Path $stage 'HD2_Armor_Patch_Fixer.exe')
+          Copy-Item 'README.md' (Join-Path $stage 'README.md')
+          Copy-Item 'README.zh-CN.md' (Join-Path $stage 'README.zh-CN.md')
+          Copy-Item 'LICENSE' (Join-Path $stage 'LICENSE')
+          New-Item -ItemType Directory -Force -Path 'release' | Out-Null
+          $zipPath = "release/HD2_Armor_Patch_Fixer-$tag-win64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+      - name: Package Blender add-on ZIP
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD 'build\addon_stage'
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'hd2_dismember_guard') | Out-Null
+          Copy-Item 'addon\hd2_dismember_guard\*' (Join-Path $stage 'hd2_dismember_guard') -Recurse -Force
+          Get-ChildItem (Join-Path $stage 'hd2_dismember_guard') -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+          New-Item -ItemType Directory -Force -Path 'release' | Out-Null
+          Compress-Archive -Path (Join-Path $stage 'hd2_dismember_guard') -DestinationPath 'release\hd2_dismember_guard_0.2.5.zip' -Force
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HD2_Armor_Patch_Fixer-win64
+          path: release/HD2_Armor_Patch_Fixer-*-win64.zip
+
+      - name: Upload Blender add-on artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: hd2_dismember_guard-addon
+          path: release/hd2_dismember_guard_*.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release/HD2_Armor_Patch_Fixer-*-win64.zip
+            release/hd2_dismember_guard_*.zip
+          generate_release_notes: true
