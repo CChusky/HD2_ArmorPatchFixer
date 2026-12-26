@@ -63,11 +63,11 @@
 
 ## Blender 插件（HD2 Dismember Guard）
 
-仓库同时附带配套的 **HD2 Dismember Guard** Blender 插件（源码在 `addon/hd2_dismember_guard/`）。从 [**Releases**](../../releases) 下载 `hd2_dismember_guard_0.2.5.zip`，在 Blender 4.x / 5.x 的 **编辑 > 偏好设置 > 插件 > 安装** 中选择该 zip 即可。
+[下载 Blender 断肢防拉丝插件 HD2 Dismember Guard 0.3.0](https://github.com/CChusky/HD2_ArmorPatchFixer/releases/download/v0.1.2/hd2_dismember_guard_0.3.0.zip)。在 Blender 的插件偏好设置中选择这个 ZIP 安装并启用。
 
 - 打开 **3D 视图 > 侧栏 (N) > HD2 Dismember**。
-- 对补丁或 ActivePatch 执行扫描 / 修复：重建 `bone_index[1]` + `bone_index[2]`，并对无 BI2 着色器的面段在 `bone_index[0]` 中钳制。
-- 详细说明见 `addon/hd2_dismember_guard/README.zh-CN.md`。
+- **随 SDK 保存自动修复**默认开启。用 SDKCE 的 **Patch Archive** 保存时，插件会修复当前补丁并回读磁盘文件。单独保存 .blend 不会触发。
+- 面板分别显示当前内存和磁盘的修复数量。旧场景里手动关闭的选项会保留。手动修复方法及材质提示见[插件说明](addon/hd2_dismember_guard/README.zh-CN.md)。
 
 ## 说明
 

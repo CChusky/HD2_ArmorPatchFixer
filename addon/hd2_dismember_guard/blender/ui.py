@@ -4,7 +4,7 @@ from __future__ import annotations
 import bpy
 
 from .i18n import T
-from .ops import REPORT_TEXT_NAME, is_sdkce_hook_active
+from .ops import REPORT_TEXT_NAME, active_status, is_sdkce_hook_active
 
 
 class HD2_PT_dismember_panel(bpy.types.Panel):
@@ -17,6 +17,62 @@ class HD2_PT_dismember_panel(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         s = context.scene.hd2_dismember
+
+        box = layout.box()
+        box.label(text=T("SDKCE ActivePatch"), icon="MODIFIER")
+        name, status = active_status(s)
+        if name:
+            box.label(text=name, icon="FILE")
+        box.prop(s, "auto_fix_on_save", text=T("Auto-Fix on Patch Write"))
+        if s.auto_fix_on_save:
+            if is_sdkce_hook_active():
+                box.label(text=T("SDK save connected"), icon="LINKED")
+            else:
+                box.label(text=T("SDK save not connected"), icon="ERROR")
+        else:
+            box.label(text=T("Auto-fix is off"), icon="INFO")
+        if status.get("error"):
+            if status.get("action") == "failed":
+                box.label(text=T("Write or verification failed"), icon="ERROR")
+            box.label(text=status["error"], icon="ERROR")
+        elif not name:
+            box.label(text=T("No active patch"), icon="INFO")
+        elif not status:
+            box.label(text=T("Checking current patch..."), icon="TIME")
+        else:
+            total = status["total"]
+            ready = status["ready"]
+            disk = status["disk"]
+            if total:
+                box.label(text=T("In memory: {}/{}").format(ready, total),
+                          icon="CHECKMARK" if ready == total else "ERROR")
+                if ready < total:
+                    box.label(text=T("Still needed: {}").format(total - ready))
+                if disk is not None:
+                    box.label(text=T("On disk: {}/{}").format(disk, total),
+                              icon="CHECKMARK" if disk == total else "ERROR")
+                elif status["disk_error"]:
+                    box.label(text=T("Cannot verify disk file"), icon="ERROR")
+                else:
+                    box.label(text=T("No patch file on disk"), icon="INFO")
+            else:
+                box.label(text=T("No applicable fixes detected"), icon="INFO")
+            if status["action"] == "saved":
+                box.label(text=T("Saved and verified · {} changed").format(status["changed"]), icon="FILE_TICK")
+            elif status["action"] == "exported":
+                box.label(text=T("Export copy verified"), icon="EXPORT")
+            elif status["action"] == "applied":
+                box.label(text=T("Memory only · {} changed").format(status["changed"]), icon="INFO")
+            if status["unsupported"]:
+                box.label(text=T("Some shaders ignore BI2"), icon="ERROR")
+                box.label(text=T("Review Clamp Unsupported Shaders"))
+            box.label(text=T("Scanned {} units · {} warnings").format(status["units"], status["warnings"]))
+            if status["action"] != "scan" or status.get("reported"):
+                box.label(text=REPORT_TEXT_NAME, icon="TEXT")
+        row = box.row(align=True)
+        row.enabled = bool(name)
+        row.operator("hd2_dismember.scan_active", text=T("Scan ActivePatch"), icon="VIEWZOOM")
+        row.operator("hd2_dismember.fix_active", text=T("Fix ActivePatch"), icon="EXPORT")
 
         box = layout.box()
         box.label(text=T("Rule Options"), icon="MOD_ARMATURE")
@@ -32,15 +88,6 @@ class HD2_PT_dismember_panel(bpy.types.Panel):
         row = box.row(align=True)
         row.operator("hd2_dismember.scan_file", text=T("Scan Patch"), icon="VIEWZOOM")
         row.operator("hd2_dismember.fix_file", text=T("Fix Patch File"), icon="CHECKMARK")
-
-        box = layout.box()
-        box.label(text=T("SDKCE ActivePatch"), icon="MODIFIER")
-        box.prop(s, "auto_fix_on_save", text=T("Auto-Fix on Patch Write"))
-        if s.auto_fix_on_save and not is_sdkce_hook_active():
-            box.label(text=T("SDKCE hook waiting for ActivePatch/SDKCE"), icon="INFO")
-        row = box.row(align=True)
-        row.operator("hd2_dismember.scan_active", text=T("Scan ActivePatch"), icon="VIEWZOOM")
-        row.operator("hd2_dismember.fix_active", text=T("Fix ActivePatch"), icon="EXPORT")
 
         box = layout.box()
         box.label(text=T("Viewport Preview"), icon="EDITMODE_HLT")

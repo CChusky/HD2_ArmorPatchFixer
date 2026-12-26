@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 from types import ModuleType
+from zlib import crc32
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
@@ -55,9 +56,9 @@ def _resolve_sdkce() -> tuple[ModuleType | None, str]:
 
 def _write_report(reports: list[UnitReport], title: str) -> str:
     lines = [f"=== {title} ==="]
-    patched = sum(1 for r in reports if r.status in ("patched", "ok") and r.vertices_flagged > 0)
+    patched = sum(1 for r in reports if r.vertices_flagged > 0)
     flagged_tot = sum(r.vertices_flagged for r in reports)
-    lines.append(f"Units scanned: {len(reports)} | Units needing/receiving g1+g2: {patched} | Flagged verts (LOD0): {flagged_tot}")
+    lines.append(f"Units scanned: {len(reports)} | Units with flagged vertices: {patched} | Flagged verts (LOD0): {flagged_tot}")
     lines.append("")
     for r in reports:
         lines.append(
@@ -132,12 +133,12 @@ class HD2DismemberSettings(bpy.types.PropertyGroup):
     )
     auto_fix_on_save: BoolProperty(
         name="Auto-Fix on Patch Write",
-        description="Saved inside this .blend file: automatically apply dismemberment fixes to disk whenever SDKCE writes the ActivePatch (keeps SDKCE memory untouched)",
-        default=False,
+        description="Apply fixes to the SDKCE ActivePatch on write, then verify the output",
+        default=True,
         update=_on_auto_fix_toggle,
     )
-    last_summary: StringProperty(default="")
-    preview_lines: StringProperty(default="")
+    last_summary: StringProperty(default="", options={"SKIP_SAVE"})
+    preview_lines: StringProperty(default="", options={"SKIP_SAVE"})
 
 
 def _slot_arg(s: HD2DismemberSettings) -> str:
@@ -236,6 +237,8 @@ def _sdkce_active_patch_bundle(sdkce_mod):
     for ent in _iter_active_patch_entries(ap):
         fid = int(getattr(ent, "FileID", 0))
         tid = int(getattr(ent, "TypeID", 0))
+        if tid not in (UNIT_ID, MATERIAL_ID, BONE_ID):
+            continue
         tb = bytes(getattr(ent, "TocData", b"") or b"")
         gb = bytes(getattr(ent, "GpuData", b"") or b"")
         sb = bytes(getattr(ent, "StreamData", b"") or b"")
@@ -279,245 +282,260 @@ def _sdkce_active_patch_bundle(sdkce_mod):
     return entries, extra_mats
 
 
-_HOOK_STATE: dict[str, object] = {
-    "sdkce_mod": None,
-    "toc_cls": None,
-    "orig_to_file": None,
-    "load_handler": None,
-}
+# SDKCE 3.12.1: evidence_20261226/before.txt (StreamToc.ToFile, TocEntry.SetData)
+# and old_save.txt (ActivePatch identity, missed first write and restoration).
+_HOOK_STATE = {}
+_STATUS = {}
 
 
-def _restore_entry_snapshot(snap) -> None:
-    ent, td, gd, sd, tsz, gsz, ssz, mod = snap
-    if callable(getattr(ent, "SetData", None)):
-        ent.SetData(bytearray(td), bytearray(gd), bytearray(sd), IsModified=bool(mod))
-    else:
-        ent.TocData = bytearray(td)
-        ent.GpuData = bytearray(gd)
-        ent.StreamData = bytearray(sd)
-        if tsz is not None and hasattr(ent, "TocDataSize"):
-            ent.TocDataSize = tsz
-        if gsz is not None and hasattr(ent, "GpuResourceSize"):
-            ent.GpuResourceSize = gsz
-        if ssz is not None and hasattr(ent, "StreamSize"):
-            ent.StreamSize = ssz
-        if mod is not None and hasattr(ent, "IsModified"):
-            ent.IsModified = mod
+def _patch_key(mod, s):
+    tm = mod.Global_TocManager
+    ap = tm.ActivePatch
+    return (id(tm), id(ap), getattr(ap, "Path", ""), s.mode, s.slot_override,
+            s.skip_gore_sections, s.clamp_unsupported_materials)
 
 
-def _apply_auto_fix_for_to_file(archive_self, sdkce_mod):
-    """Apply dismemberment fixes temporarily while SDKCE writes ActivePatch to disk.
+def _signature(mod, s):
+    tm = mod.Global_TocManager
+    ap = tm.ActivePatch
+    entries = tuple(
+        (int(ent.TypeID), int(ent.FileID), crc32(ent.TocData or b""),
+         crc32(ent.GpuData or b"") if ent.TypeID == UNIT_ID else 0)
+        for ent in _iter_active_patch_entries(ap)
+        if ent.TypeID in (UNIT_ID, MATERIAL_ID, BONE_ID)
+    )
+    stamps = []
+    for ext in ("", ".gpu_resources", ".stream"):
+        try:
+            st = Path(str(ap.Path) + ext).stat()
+            stamps.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamps.append(None)
+    return (_patch_key(mod, s), entries, stamps, id(getattr(tm, "ActiveArchive", None)),
+            tuple(map(id, getattr(tm, "LoadedArchives", ()))))
 
-    Returns a list of snapshots to restore in a ``finally:`` block so SDKCE's
-    in-memory ActivePatch entries remain untouched.
-    """
-    scene = getattr(bpy.context, "scene", None)
-    s = getattr(scene, "hd2_dismember", None) if scene is not None else None
-    if s is None or not s.auto_fix_on_save:
-        return []
-    if archive_self is not getattr(sdkce_mod.Global_TocManager, "ActivePatch", None):
-        return []
 
-    pairs, extra_mats = _sdkce_active_patch_bundle(sdkce_mod)
-    if not pairs:
-        return []
+def _publish(mod, s, **values):
+    _STATUS.clear()
+    _STATUS.update(key=_patch_key(mod, s), signature=_signature(mod, s), **values)
+    for window in getattr(bpy.context.window_manager, "windows", ()):
+        if not window.screen:
+            continue
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
 
-    bundle = PatchBundle([te for _orig, te in pairs] + extra_mats)
-    orig_blobs = {
-        (te.type_id, te.file_id): (te.toc_data, te.gpu_data)
-        for _orig, te in pairs
-    }
+
+def active_status(s):
+    mod, error = _resolve_sdkce()
+    if mod is None:
+        return "", {"error": error}
+    ap = mod.Global_TocManager.ActivePatch
+    if ap is None:
+        return "", {}
+    name = getattr(ap, "Name", "") or getattr(ap, "Path", "") or "ActivePatch"
+    return name, _STATUS if _STATUS.get("key") == _patch_key(mod, s) else {}
+
+
+def _plan(mod, s):
+    pairs, refs = _sdkce_active_patch_bundle(mod)
+    bundle = PatchBundle([te for _, te in pairs] + refs)
     reports = patch_bundle(
-        bundle,
-        mode=s.mode,
-        slot_override=_slot_arg(s),
+        bundle, mode=s.mode, slot_override=_slot_arg(s),
         skip_gore_sections=s.skip_gore_sections,
         clamp_unsupported_materials=s.clamp_unsupported_materials,
-        dry_run=False,
     )
+    # compare.txt: repeated runs flag the same vertices even when bytes are identical.
+    targets = {r.unit_id for r in reports if r.status == "patched"}
+    changes = [(ent, te) for ent, te in pairs if te.type_id == UNIT_ID
+               and te.file_id in targets
+               and (ent.TocData != te.toc_data or ent.GpuData != te.gpu_data)]
+    return pairs, reports, targets, changes
 
-    swapped = []
+
+def _disk_state(path, pairs, targets, *, verify=False):
+    if not path or not Path(path).is_file():
+        if verify:
+            raise FileNotFoundError(str(path))
+        return None
+    if verify:
+        for ext in (".gpu_resources", ".stream"):
+            if not Path(str(path) + ext).is_file():
+                raise FileNotFoundError(str(path) + ext)
+    if not any(te.type_id == UNIT_ID for _, te in pairs):
+        return 0
+    # before.txt: StreamToc.ToFile writes three separate buffers. Keep texture slices as views.
+    def read_view(suffix):
+        file = Path(str(path) + suffix)
+        return memoryview(file.read_bytes()) if file.is_file() else memoryview(b"")
+
+    disk = PatchBundle.from_bytes(read_view(""), read_view(".gpu_resources"), read_view(".stream"))
+    ready = 0
+    for _, te in pairs:
+        if te.type_id != UNIT_ID:
+            continue
+        actual = disk.get(te.file_id, UNIT_ID)
+        same = (actual is not None and actual.toc_data == te.toc_data
+                and actual.gpu_data == te.gpu_data and actual.stream_data == te.stream_data)
+        if verify and not same:
+            raise IOError(f"Unit {te.file_id:016x}: SDK file differs from ActivePatch")
+        if same and te.file_id in targets:
+            ready += 1
+    return ready
+
+
+def _inspect_active(mod, s, *, apply=False, write=None, path=None, report=False):
+    ap = mod.Global_TocManager.ActivePatch
+    pairs, reports, targets, changes = _plan(mod, s)
+    changed = {te.file_id for _, te in changes}
+    snapshots = []
+    result = None
     try:
-        for orig, te in pairs:
-            upd = bundle.get(te.file_id, te.type_id)
-            old_toc, old_gpu = orig_blobs[(te.type_id, te.file_id)]
-            if upd is not None and (upd.toc_data != old_toc or upd.gpu_data != old_gpu):
-                snap = (
-                    orig,
-                    bytes(getattr(orig, "TocData", b"") or b""),
-                    bytes(getattr(orig, "GpuData", b"") or b""),
-                    bytes(getattr(orig, "StreamData", b"") or b""),
-                    getattr(orig, "TocDataSize", None),
-                    getattr(orig, "GpuResourceSize", None),
-                    getattr(orig, "StreamSize", None),
-                    getattr(orig, "IsModified", False),
-                )
-                swapped.append(snap)
-                if callable(getattr(orig, "SetData", None)):
-                    orig.SetData(
-                        bytearray(upd.toc_data),
-                        bytearray(upd.gpu_data),
-                        bytearray(upd.stream_data),
-                        IsModified=bool(snap[7]),
-                    )
-                else:
-                    orig.TocData = bytearray(upd.toc_data)
-                    orig.GpuData = bytearray(upd.gpu_data)
-                    if hasattr(orig, "TocDataSize"):
-                        orig.TocDataSize = len(upd.toc_data)
-                    if hasattr(orig, "GpuResourceSize"):
-                        orig.GpuResourceSize = len(upd.gpu_data)
+        if apply:
+            for ent, te in changes:
+                snapshots.append((ent, ent.TocData, ent.GpuData, ent.StreamData, ent.IsModified))
+                ent.SetData(bytearray(te.toc_data), bytearray(te.gpu_data), ent.StreamData,
+                            IsModified=True)
+        if write is not None:
+            result = write(ap, path)
+            _disk_state(ap.Path if path is None else path, pairs, targets, verify=True)
     except Exception:
-        for snap in swapped:
-            _restore_entry_snapshot(snap)
+        for ent, td, gd, sd, modified in reversed(snapshots):
+            ent.SetData(td, gd, sd, IsModified=modified)
         raise
 
-    s.preview_lines = ""
-    s.last_summary = _write_report(reports, "Auto-Fixed on Patch Write")
-    print(f"[HD2 Dismember Guard] Auto-Fixed on Patch Write: {s.last_summary}")
-    return swapped
-
-
-def _hooked_to_file(archive_self, path=None):
-    orig = _HOOK_STATE.get("orig_to_file")
-    sdkce_mod = _HOOK_STATE.get("sdkce_mod")
-    if orig is None:
-        return None
-    swapped = []
+    saved = write is not None and (path is None or Path(path) == Path(ap.Path))
+    disk_error = ""
     try:
-        if sdkce_mod is not None:
-            swapped = _apply_auto_fix_for_to_file(archive_self, sdkce_mod)
-        return orig(archive_self, path)
-    finally:
-        for snap in swapped:
-            _restore_entry_snapshot(snap)
-
-
-def is_sdkce_hook_active() -> bool:
-    return _HOOK_STATE.get("orig_to_file") is not None
-
-
-def _on_load_post(_dummy=None):
-    install_sdkce_hook()
-
-
-def install_sdkce_hook() -> bool:
-    """Attach a non-invasive wrapper around SDKCE TocArchive.ToFile (idempotent)."""
-    handlers = bpy.app.handlers.load_post
-    if _HOOK_STATE.get("load_handler") is None:
-        fn = bpy.app.handlers.persistent(_on_load_post)
-        _HOOK_STATE["load_handler"] = fn
-        if fn not in handlers:
-            handlers.append(fn)
-
-    sdkce_mod, _err = _resolve_sdkce()
-    if sdkce_mod is None:
-        return False
-
-    toc_cls = getattr(sdkce_mod, "TocArchive", None)
-    if toc_cls is None:
-        ap = getattr(sdkce_mod.Global_TocManager, "ActivePatch", None)
-        toc_cls = type(ap) if ap is not None else None
-    if toc_cls is None or not callable(getattr(toc_cls, "ToFile", None)):
-        return False
-
-    # Already hooked onto this exact class
-    if _HOOK_STATE.get("toc_cls") is toc_cls and getattr(toc_cls, "ToFile", None) is _hooked_to_file:
-        _HOOK_STATE["sdkce_mod"] = sdkce_mod
-        return True
-
-    # If hooked on a previous SDKCE class instance, restore it first
-    if _HOOK_STATE.get("orig_to_file") is not None and _HOOK_STATE.get("toc_cls") is not None:
+        disk = len(targets) if saved else _disk_state(ap.Path, pairs, targets)
+    except Exception as exc:
+        disk, disk_error = None, str(exc)
+    action = ("saved" if saved else "exported") if write else ("applied" if apply else "scan")
+    ready = len(targets) if apply else len(targets) - len(changed)
+    _publish(mod, s, total=len(targets), ready=ready, disk=disk, action=action,
+             disk_error=disk_error, changed=len(changed) if apply else 0, reported=report,
+             units=len(reports), warnings=sum(len(r.warnings) for r in reports),
+             unsupported=not s.clamp_unsupported_materials and any(
+                 "0 BI1/BI2" in w for r in reports for w in r.warnings))
+    if report:
+        for r in reports:
+            if r.unit_id in targets:
+                r.status = ("applied" if apply else "pending") if r.unit_id in changed else "present"
+        title = f"ActivePatch {ap.Path} | {action} | memory {ready}/{len(targets)} | disk {disk}"
         try:
-            setattr(_HOOK_STATE["toc_cls"], "ToFile", _HOOK_STATE["orig_to_file"])
-        except Exception:
-            pass
+            s.preview_lines = ""
+            s.last_summary = ""
+            _write_report(reports, title)
+        except Exception as exc:
+            print("[HD2 Dismember Guard] report:", exc)
+        print("[HD2 Dismember Guard]", title)
+    return result
 
-    _HOOK_STATE["sdkce_mod"] = sdkce_mod
-    _HOOK_STATE["toc_cls"] = toc_cls
-    _HOOK_STATE["orig_to_file"] = toc_cls.ToFile
-    toc_cls.ToFile = _hooked_to_file
+
+def _intercept(original, mod, ap, path):
+    s = getattr(getattr(bpy.context, "scene", None), "hd2_dismember", None)
+    if (s is None or mod.Global_TocManager.ActivePatch is not ap
+            or _resolve_sdkce()[0] is not mod):
+        return original(ap, path)
+    if not s.auto_fix_on_save:
+        _STATUS.clear()
+        return original(ap, path)
+    try:
+        return _inspect_active(mod, s, apply=True, write=original, path=path, report=True)
+    except Exception as exc:
+        _publish(mod, s, error=str(exc), action="failed")
+        raise
+
+
+def is_sdkce_hook_active():
+    cls = _HOOK_STATE.get("toc_cls")
+    return cls is not None and getattr(cls, "ToFile", None) is _HOOK_STATE.get("wrapper")
+
+
+def _detach():
+    if is_sdkce_hook_active():
+        _HOOK_STATE["toc_cls"].ToFile = _HOOK_STATE["original"]
+    _HOOK_STATE.clear()
+    _STATUS.clear()
+
+
+def _attach(mod):
+    if mod is None:
+        _detach()
+        return False
+    ap = mod.Global_TocManager.ActivePatch
+    cls = type(ap) if ap is not None else (
+        getattr(mod, "StreamToc", None) or getattr(mod, "TocArchive", None))
+    if _HOOK_STATE.get("toc_cls") is cls and _HOOK_STATE.get("module") is mod and is_sdkce_hook_active():
+        return True
+    _detach()
+    original = getattr(cls, "ToFile", None)
+    if not callable(original):
+        return False
+
+    def guarded(archive, path=None):
+        if _HOOK_STATE.get("wrapper") is not guarded:
+            return original(archive, path)
+        return _intercept(original, mod, archive, path)
+
+    cls.ToFile = guarded
+    _HOOK_STATE.update(module=mod, toc_cls=cls, original=original, wrapper=guarded)
     return True
 
 
-def remove_sdkce_hook() -> None:
-    """Restore SDKCE TocArchive.ToFile and detach the load_post handler."""
-    orig = _HOOK_STATE.get("orig_to_file")
-    toc_cls = _HOOK_STATE.get("toc_cls")
-    if orig is not None and toc_cls is not None and getattr(toc_cls, "ToFile", None) is _hooked_to_file:
-        try:
-            toc_cls.ToFile = orig
-        except Exception:
-            pass
-    _HOOK_STATE["sdkce_mod"] = None
-    _HOOK_STATE["toc_cls"] = None
-    _HOOK_STATE["orig_to_file"] = None
+def _watch_sdkce():
+    try:
+        mod, _ = _resolve_sdkce()
+        _attach(mod)
+        s = getattr(getattr(bpy.context, "scene", None), "hd2_dismember", None)
+        if mod is None or mod.Global_TocManager.ActivePatch is None or s is None:
+            _STATUS.clear()
+        elif _STATUS.get("signature") != _signature(mod, s):
+            try:
+                _inspect_active(mod, s)
+            except Exception as exc:
+                _publish(mod, s, error=str(exc))
+    except Exception as exc:
+        _STATUS.clear()
+        print("[HD2 Dismember Guard] SDKCE monitor:", exc)
+    return 1.5
 
-    fn = _HOOK_STATE.get("load_handler")
-    if fn is not None:
-        try:
-            bpy.app.handlers.load_post.remove(fn)
-        except ValueError:
-            pass
-        _HOOK_STATE["load_handler"] = None
+
+@bpy.app.handlers.persistent
+def _on_load_post(_dummy=None):
+    _STATUS.clear()
+    install_sdkce_hook()
+
+
+def install_sdkce_hook():
+    if _on_load_post not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_on_load_post)
+    if not bpy.app.timers.is_registered(_watch_sdkce):
+        bpy.app.timers.register(_watch_sdkce, first_interval=0.3, persistent=True)
+    return _attach(_resolve_sdkce()[0])
+
+
+def remove_sdkce_hook():
+    if bpy.app.timers.is_registered(_watch_sdkce):
+        bpy.app.timers.unregister(_watch_sdkce)
+    if _on_load_post in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load_post)
+    _detach()
 
 
 def _run_active_patch(self, context, *, dry_run: bool):
     install_sdkce_hook()
     s = context.scene.hd2_dismember
     mod, err = _resolve_sdkce()
-    if mod is None:
-        self.report({"ERROR"}, err)
+    if mod is None or mod.Global_TocManager.ActivePatch is None:
+        self.report({"ERROR"}, err or T("Enable HD2SDK Community Edition and open an ActivePatch first"))
         return {"CANCELLED"}
-    ap = mod.Global_TocManager.ActivePatch
-    if ap is None:
-        self.report({"ERROR"}, T("Enable HD2SDK Community Edition and open an ActivePatch first"))
-        return {"CANCELLED"}
-    pairs, extra_mats = _sdkce_active_patch_bundle(mod)
-    if not pairs:
-        self.report({"WARNING"}, "ActivePatch has no loaded entries")
-        return {"CANCELLED"}
-    bundle = PatchBundle([te for _orig, te in pairs] + extra_mats)
-    orig_blobs = {
-        (te.type_id, te.file_id): (te.toc_data, te.gpu_data)
-        for _orig, te in pairs
-    }
     try:
-        reports = patch_bundle(
-            bundle,
-            mode=s.mode,
-            slot_override=_slot_arg(s),
-            skip_gore_sections=s.skip_gore_sections,
-            clamp_unsupported_materials=s.clamp_unsupported_materials,
-            dry_run=dry_run,
-        )
-        if not dry_run:
-            for orig, te in pairs:
-                upd = bundle.get(te.file_id, te.type_id)
-                old_toc, old_gpu = orig_blobs[(te.type_id, te.file_id)]
-                if upd is not None and (upd.toc_data != old_toc or upd.gpu_data != old_gpu):
-                    if callable(getattr(orig, "SetData", None)):
-                        orig.SetData(
-                            bytearray(upd.toc_data),
-                            bytearray(upd.gpu_data),
-                            bytearray(upd.stream_data),
-                            IsModified=True,
-                        )
-                    else:
-                        orig.TocData = bytearray(upd.toc_data)
-                        orig.GpuData = bytearray(upd.gpu_data)
-                        if hasattr(orig, "TocDataSize"):
-                            orig.TocDataSize = len(upd.toc_data)
-                        if hasattr(orig, "GpuResourceSize"):
-                            orig.GpuResourceSize = len(upd.gpu_data)
-                        if hasattr(orig, "IsModified"):
-                            orig.IsModified = True
-        title = "Scan ActivePatch" if dry_run else "Fixed ActivePatch"
-        s.preview_lines = ""
-        s.last_summary = _write_report(reports, title)
-        self.report({"INFO"}, s.last_summary)
+        _inspect_active(mod, s, apply=not dry_run, report=True)
+        self.report({"INFO"}, T("In memory: {}/{}").format(_STATUS["ready"], _STATUS["total"]))
         return {"FINISHED"}
     except Exception as exc:
+        _publish(mod, s, error=str(exc))
         self.report({"ERROR"}, str(exc))
         return {"CANCELLED"}
 
@@ -534,7 +552,7 @@ class HD2_OT_dismember_scan_active(bpy.types.Operator):
 class HD2_OT_dismember_fix_active(bpy.types.Operator):
     bl_idname = "hd2_dismember.fix_active"
     bl_label = "Fix ActivePatch"
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"REGISTER"}
 
     def execute(self, context):
         return _run_active_patch(self, context, dry_run=False)

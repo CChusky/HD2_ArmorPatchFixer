@@ -59,7 +59,7 @@ jobs:
           Copy-Item 'addon\hd2_dismember_guard\*' (Join-Path $stage 'hd2_dismember_guard') -Recurse -Force
           Get-ChildItem (Join-Path $stage 'hd2_dismember_guard') -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
           New-Item -ItemType Directory -Force -Path 'release' | Out-Null
-          Compress-Archive -Path (Join-Path $stage 'hd2_dismember_guard') -DestinationPath 'release\hd2_dismember_guard_0.2.5.zip' -Force
+          Compress-Archive -Path (Join-Path $stage 'hd2_dismember_guard') -DestinationPath 'release\hd2_dismember_guard_0.3.0.zip' -Force
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v7

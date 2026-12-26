@@ -63,11 +63,11 @@ A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods an
 
 ## Blender Add-on (HD2 Dismember Guard)
 
-The repository also ships the companion **HD2 Dismember Guard** Blender add-on (source under `addon/hd2_dismember_guard/`). Download `hd2_dismember_guard_0.2.5.zip` from [**Releases**](../../releases) and install it in Blender 4.x / 5.x via **Edit > Preferences > Add-ons > Install**.
+[Download HD2 Dismember Guard 0.3.0 for Blender](https://github.com/CChusky/HD2_ArmorPatchFixer/releases/download/v0.1.2/hd2_dismember_guard_0.3.0.zip). Install the ZIP from Blender's add-on preferences and enable it.
 
 - Open **3D View > Side Panel (N) > HD2 Dismember**.
-- Scan / Fix a patch or the active patch: rebuilds `bone_index[1]` + `bone_index[2]` and clamps non-BI2 shaders in `bone_index[0]`.
-- See `addon/hd2_dismember_guard/README.md` for the full add-on documentation.
+- **Auto-Fix on Patch Write** is enabled by default. Use SDKCE **Patch Archive** to apply fixes to the current patch and verify the saved file. Saving a .blend does not trigger this.
+- Check the separate counts for memory and disk. Existing scenes retain an explicit off setting. See the [add-on guide](addon/hd2_dismember_guard/README.md) for manual fixes and shader warnings.
 
 ## Notes
 

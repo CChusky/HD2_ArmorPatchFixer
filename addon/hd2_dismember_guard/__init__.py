@@ -3,7 +3,7 @@
 bl_info = {
     "name": "HD2 Dismember Guard",
     "author": "Project",
-    "version": (0, 2, 5),
+    "version": (0, 3, 0),
     "blender": (4, 0, 0),
     "location": "3D View > Sidebar > HD2 Dismember",
     "description": "Restore Helldivers 2 dismemberment vertex streams (bone_index[1] fallback + bone_index[2] uint4 bitmask) to prevent armor stretching",

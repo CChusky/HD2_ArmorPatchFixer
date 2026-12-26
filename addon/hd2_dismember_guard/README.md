@@ -12,12 +12,13 @@ Verified directly from vanilla **B-01 Tactical** + 22 vanilla armor archives (21
   - `bone_index[2]` (`vec4_uint32`, `BLENDINDICES2`, lane 0 only): 128-bit bitmask tested by `any((BLENDINDICES2 & asuint(skin_weight_overrides)) != 0)`.
 - `HD2SDK-CommunityEdition` defaults to `ImportGroup0 = True` and `Force1Group = True`, and always writes `bone_index` as `vec4_uint8` (it cannot emit `vec4_uint32`).
 
-## Usage
+## Blender 0.3.0 usage
 
-1. Export your armor patch normally with `HD2SDK-CommunityEdition` (or `hd2_native_physics`).
-2. Open **3D View > N Panel > HD2 Dismember**.
-3. Use **Scan Patch** / **Fix Patch File** (or **Scan ActivePatch** / **Fix ActivePatch**) to rebuild `bone_index[1]` and `bone_index[2]` losslessly while keeping all other vertex attributes (`color`, `position`, `normal`, `uv0..N`, `bone_weight`) byte-identical.
-4. Optional: select a mesh, set **Slot Override**, and click **Preview Cut Vertices** to visualize flagged vertices via `HD2_DISMEMBER_PREVIEW`.
+1. Enable SDKCE and the add-on. Open a patch and check **3D View > Sidebar > HD2 Dismember**. The panel follows the active patch and checks its contents and the file on disk.
+2. **Auto-Fix on Patch Write** defaults to on. An explicit off setting saved in a scene is respected. SDKCE **Patch Archive** updates the active entries and verifies the written units. Saving a .blend does not trigger this. ZIP export verifies the SDK staging copy separately.
+3. Counts compare unit bytes with the current rules. Matching units include pre-existing fixes. Skipped units are excluded. A clamp-only repair can leave no applicable seams on rescan. Shader warnings are independent.
+4. **Scan ActivePatch** is read-only. **Fix ActivePatch** updates memory only. See HD2_Dismember_Report for details after either operation or automatic writes. Failed writes or verification restore replaced entries in memory. Disk files may be incomplete.
+5. For standalone files use **Scan Patch** or **Fix Patch File**. Select a mesh and slot for **Preview Cut Vertices**.
 
 ## Material shader support (DXBC-verified via `D3DDisassemble`)
 

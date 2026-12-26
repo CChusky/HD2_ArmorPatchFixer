@@ -10,12 +10,13 @@
   - `bone_index[2]`（`vec4_uint32`，`BLENDINDICES2`，仅分量 0 非零）：由顶点着色器执行 `any((BLENDINDICES2 & asuint(skin_weight_overrides)) != 0)` 判定是否从 `g0` 切到 `g1`。
 - `HD2SDK-CommunityEdition` 默认只导入导出第 0 组，且即使关闭 `Force1Group` 也只能写出 `vec4_uint8`，无法生成 `vec4_uint32` 掩码流。
 
-## 使用方法
+## Blender 0.3.0 使用方法
 
-1. 按原有流程用 `HD2SDK-CommunityEdition`（或 `hd2_native_physics`）导出护甲补丁。
-2. 打开 **3D 视图 → N 面板 → HD2 Dismember（HD2 断肢防拉丝）**。
-3. 使用「扫描补丁 / 修复并输出补丁」（或直接对 `ActivePatch` 操作），插件会无损保留 `color`/`position`/`normal`/`uv`/`bone_weight` 等全部原始字节，仅补回 `g1 + g2` 并重算 `StreamInfo` 与 TOC 偏移。
-4. 可选：在网格物体上指定槽位后点击「预览断肢接缝顶点」，在 `HD2_DISMEMBER_PREVIEW` 顶点组里预览将被标记的顶点。
+1. 启用 HD2SDK Community Edition 和本插件，打开 SDK 补丁。在 3D 视图的 N 面板打开 **HD2 Dismember**，顶部显示当前文件名、保存接入状态、内存与磁盘的匹配数。加载、切换和内容变化后会自动复查，检查过程不写入补丁。
+2. **随 SDK 保存自动修复** 默认开启，保留旧场景明确保存的关闭选择。用 SDK 的 **Patch Archive** 写入时，插件在 SDK 序列化前更新当前补丁，成功后保留内存修复并核对磁盘 Unit。保存 .blend 不触发。导出 ZIP 时核对 SDK 的导出副本，原路径磁盘状态单列。
+3. 数字的分母为按当前规则能重建的 Unit，分子为与目标字节相同的 Unit。已有相同内容也计入，不能据此追溯由谁写入。跳过项不计入。仅改写 g0 后若已没有跨断口顶点，重新检查可能显示无适用项。着色器提示独立于内容核对。
+4. **重新检查** 不写入。**修复当前补丁** 只写内存。手动检查、手动修复及自动保存的明细见 Blender 文本块 HD2_Dismember_Report。SDK 写入或回读失败会报错并回退本次换入的内存数据，磁盘文件可能已部分写入。
+5. 独立文件仍可使用「扫描补丁 / 修复并输出补丁」。可选中网格并指定槽位，用「预览断肢接缝顶点」查看受影响顶点。
 
 ## 材质模板支持矩阵（已通过 `D3DDisassemble` 逐个反汇编核实）
 
