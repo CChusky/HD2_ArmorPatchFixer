@@ -32,7 +32,7 @@
   - `bone_index[2]`（`vec4_uint32`，`BLENDINDICES2`，仅分量 0 非零）：由顶点着色器执行 `any((BLENDINDICES2 & asuint(skin_weight_overrides)) != 0)` 判定是否从 `g0` 切到 `g1`。
 - `HD2SDK-CommunityEdition` 默认只导入导出第 0 组，且即使关闭 `Force1Group` 也只能写出 `vec4_uint8`，无法生成 `vec4_uint32` 掩码流。
 
-## Blender 0.3.2 使用方法
+## Blender 插件使用方法
 
 FS-37 和 SC-15 共用的八件内衬及手臂在缺槽位标签时按已验证的 Unit ID 识别。已存在的连接表保留，顺序冲突时跳过并说明原因。需要修复且缺表时，按同 ID 的原版记录补齐。没有跨部位权重的手臂保持原样。对只绑头骨的透明小分区，保留日常动作时请关闭不支持着色器的强制换绑。其他未知 ID 仍不会猜测归属。
 

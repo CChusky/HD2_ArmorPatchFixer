@@ -34,7 +34,7 @@ Verified directly from vanilla **B-01 Tactical** + 22 vanilla armor archives (21
   - `bone_index[2]` (`vec4_uint32`, `BLENDINDICES2`, lane 0 only): 128-bit bitmask tested by `any((BLENDINDICES2 & asuint(skin_weight_overrides)) != 0)`.
 - `HD2SDK-CommunityEdition` defaults to `ImportGroup0 = True` and `Force1Group = True`, and always writes `bone_index` as `vec4_uint8` (it cannot emit `vec4_uint32`).
 
-## Blender 0.3.2 usage
+## Using the Blender add-on
 
 Eight verified FS-37 and SC-15 Unit IDs now supply missing slot labels. Existing connection tables are retained and conflicting orders are reported. Missing records are rebuilt from matching stock data only when needed. Arms with no cross-cut weights remain unchanged. Leave Clamp Unsupported Shaders off to preserve normal movement on transparent head-only sections. Unrecognized IDs without slot metadata are still skipped.
 
