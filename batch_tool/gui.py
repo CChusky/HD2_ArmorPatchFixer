@@ -19,6 +19,7 @@ if _ADDON.is_dir() and str(_ADDON) not in sys.path:
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
+from hd2_dismember_guard import bl_info
 from processor import (
     BatchOptions,
     PatchResult,
@@ -28,7 +29,7 @@ from processor import (
     process_batch,
 )
 
-APP_VERSION = "0.3.0"
+APP_VERSION = ".".join(map(str, bl_info["version"]))
 
 _TEXT = {
     "zh": {

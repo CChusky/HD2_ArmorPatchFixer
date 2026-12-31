@@ -1,6 +1,8 @@
 # Helldivers 2 Armor Patch Batch Fixer (HD2_Armor_Patch_Fixer)
 
-## 0.3.0 Chest event checks and layered armor
+## 0.5.0 Chest event checks and layered armor
+
+HD2 Armor Patch Fixer and HD2 Dismember Guard share one version. Download both packages from the [same release](https://github.com/CChusky/HD2_ArmorPatchFixer/releases/latest).
 
 Normal mode preserves live skin weights and UVs by default. Torso checks use the event node and row order for each affected cut. Missing rows require a verified Unit ID or an unambiguous compatible table in the patch. Reports separate event readiness, material information and UV edits. Use --part-visibility for optional UV0 protection and --clamp to permit live weight changes on unsupported materials.
 

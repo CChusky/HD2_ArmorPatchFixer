@@ -1,6 +1,8 @@
 # 绝地潜兵2 护甲补丁批处理器 (HD2_Armor_Patch_Fixer)
 
-## 0.3.0 胸甲断肢检查与多层护甲合并
+## 0.5.0 胸甲断肢检查与多层护甲合并
+
+独立版与 Blender 插件共用同一版本号，两个安装包均可从[同一发布页](https://github.com/CChusky/HD2_ArmorPatchFixer/releases/latest)下载。
 
 普通防拉丝默认保留原始 UV 和活体蒙皮。只对触发了规则的胸甲核对事件节点和表，按已验证的资源 ID 或补丁内唯一兼容的表补齐。报告中的 checked 或 restored 说明事件条件已核对，blocked 表示未处理。材质支持和 UV 改动单独列出。需要单独修改 UV0 时用 --part-visibility，允许改变不支持备用骨骼的材质的活体权重时用 --clamp。
 
