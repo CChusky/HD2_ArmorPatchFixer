@@ -1,5 +1,27 @@
 # HD2 Dismember Guard
 
+## 0.5.0 Chest event checks and layered armor
+
+Normal mode preserves live skin weights and UVs by default. Torso checks use the event node and row order for each affected cut. Missing rows require a verified Unit ID or an unambiguous compatible table in the patch. Reports separate event readiness, material information and UV edits. Existing scene settings still apply.
+
+Prevent character breakup is an optional visual merge. It keeps both armor and liner layers, hides source parts and protects eligible single-tile UV0 material draws from clipping. Matching compact single-state physics chains are transferred. Unsupported state machines and conflicts stop the merge. Keep the original for recovery. The helmet is attached to the chest, so use the matching set. Check post-explosion visibility and texture sampling in game.
+
+## 0.4.3 Vertex ownership follows the Unit
+
+The Unit determines the fallback bones on a cut, regardless of weight ratios. Prevent Breakup remains a separate, opt-in merge. Unidentified Units only supplies missing slots.
+
+## 0.4.2 · Protect torso and helmet visibility
+
+Off by default in normal mode. Preserves separate armor, dismemberment and head binding. Shifts single-tile float32 UV0 V by two tiles on recognized materials to avoid UV mask clipping. The helmet change is preventive. If textures look wrong, reload the original and disable this option. Disabling the option does not undo saved edits.
+
+## Prevent character breakup (0.4.1, experimental, off by default)
+
+Enable under Rule Options and scan before applying or using SDK auto-save. The active patch and file operators merge matching armor parts by body type into Torso, keeping skinning and hiding original draws. This replaces ordinary remapping. Keep an original copy. Turning the option off does not split the model again.
+
+Starting with 0.4.1, verified materials use a two-tile downward UV0 V shift to avoid clipping after a waist cut. Existing merged files can be upgraded. Only float32 V in [0, 1] is shifted. Check warnings and inspect textures in game, as non-repeating samplers may show artifacts.
+
+Visual only. Damage, death and physics still run. Only matching armor in the same patch is included. Helmets become part of the outfit, so swapping gear can leave a duplicate or missing head. Incompatible meshes or ambiguous variants stop the merge.
+
 Standalone Blender 4.x / 5.x add-on that restores Helldivers 2's missing dismemberment vertex streams (`bone_index[1]` fallback + `bone_index[2]` `uint4` bitmask) on custom armor mods so limbs no longer stretch when blown off.
 
 ## Why armor mods stretch on dismemberment
@@ -12,7 +34,11 @@ Verified directly from vanilla **B-01 Tactical** + 22 vanilla armor archives (21
   - `bone_index[2]` (`vec4_uint32`, `BLENDINDICES2`, lane 0 only): 128-bit bitmask tested by `any((BLENDINDICES2 & asuint(skin_weight_overrides)) != 0)`.
 - `HD2SDK-CommunityEdition` defaults to `ImportGroup0 = True` and `Force1Group = True`, and always writes `bone_index` as `vec4_uint8` (it cannot emit `vec4_uint32`).
 
-## Blender 0.3.0 usage
+## Blender 0.3.2 usage
+
+Eight verified FS-37 and SC-15 Unit IDs now supply missing slot labels. Existing connection tables are retained and conflicting orders are reported. Missing records are rebuilt from matching stock data only when needed. Arms with no cross-cut weights remain unchanged. Leave Clamp Unsupported Shaders off to preserve normal movement on transparent head-only sections. Unrecognized IDs without slot metadata are still skipped.
+
+The patcher can extend a standard five-row Torso table with hips. On a waist cut, hip and leg influences fall back to spine1, then spine2 or chest if needed. A missing hips node requires a unique compatible Hip transform in the patch with matching body, version and boss matrix. Helmet fallback uses head and recognizes two verified helmets without slot metadata. Dynamic fallback requires both the corresponding event and a compatible shader. The panel checks patch contents. In-game motion needs a separate test.
 
 1. Enable SDKCE and the add-on. Open a patch and check **3D View > Sidebar > HD2 Dismember**. The panel follows the active patch and checks its contents and the file on disk.
 2. **Auto-Fix on Patch Write** defaults to on. An explicit off setting saved in a scene is respected. SDKCE **Patch Archive** updates the active entries and verifies the written units. Saving a .blend does not trigger this. ZIP export verifies the SDK staging copy separately.

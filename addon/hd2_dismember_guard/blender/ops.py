@@ -9,6 +9,8 @@ from zlib import crc32
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
+from ..core.connections import resolve_slot
+from ..core.compact import SM_ID
 from ..core.patcher import UnitReport, patch_bundle, patch_file
 from ..core.rules import (
     SLOT_RULES,
@@ -56,17 +58,30 @@ def _resolve_sdkce() -> tuple[ModuleType | None, str]:
 
 def _write_report(reports: list[UnitReport], title: str) -> str:
     lines = [f"=== {title} ==="]
-    patched = sum(1 for r in reports if r.vertices_flagged > 0)
+    merging = any(r.merge_action for r in reports)
+    patched = sum(bool(r.vertices_flagged or r.lod_bits) for r in reports if r.event_state != "blocked")
     flagged_tot = sum(r.vertices_flagged for r in reports)
-    lines.append(f"Units scanned: {len(reports)} | Units with flagged vertices: {patched} | Flagged verts (LOD0): {flagged_tot}")
+    summary = (T("Prevent character breakup") + f" | Torso {sum(r.merge_action == 'Torso' for r in reports)}"
+               + f" | Hidden {sum(r.merge_action == 'Hidden' for r in reports)}")
+    lines.append(summary if merging else f"Units scanned: {len(reports)} | Skin data: {patched} | Skin vertices (LOD0): {flagged_tot}")
+    for r in reports:
+        if r.event_state or r.material_state:
+            lines.append(f"  {r.unit_id:016x} {r.slot} | events={r.event_state or '-'} | material={r.material_state or '-'} | LOD masks={r.lod_bits} | UV changed={r.visibility_changed}")
     lines.append("")
     for r in reports:
+        if r.merge_action:
+            lines.append(f"[{r.status}] {r.unit_id:016x} {r.body_type} {r.slot} -> {r.merge_action}")
+            lines.extend(f"          WARNING: {warning}" for warning in r.warnings)
+            continue
         lines.append(
             f"[{r.status.upper():7s}] unit={r.unit_id:016x} slot={r.slot or '?'} "
             f"bi_groups={r.old_bone_index_groups}->{r.new_bone_index_groups} "
             f"stride={r.old_stride}->{r.new_stride} "
             f"flagged={r.vertices_flagged}/{r.vertices_total}"
         )
+        if r.visibility_vertices:
+            lines.append(f"          UV0 {r.slot}: {r.visibility_vertices} vertices (all LODs), "
+                         + ("shift" if r.visibility_changed else "already protected"))
         if r.bit_counts:
             bits_str = ", ".join(f"bit{b}:{c}" for b, c in sorted(r.bit_counts.items()))
             lines.append(f"          g2 bits: {bits_str}")
@@ -82,13 +97,15 @@ def _write_report(reports: list[UnitReport], title: str) -> str:
     txt.clear()
     txt.write("\n".join(lines) + "\n")
     warn_cnt = sum(len(r.warnings) for r in reports)
+    if merging:
+        return summary + (f" | {warn_cnt} warn" if warn_cnt else "")
     return f"{patched}/{len(reports)} units, {flagged_tot} verts" + (f", {warn_cnt} warn" if warn_cnt else "")
 
 
 def _slot_enum_items(_self, _context):
     items = [("AUTO", T("Auto"), T("Read HelldiverCustomizationSlot from each .unit"))]
     for s in SUPPORTED_SLOTS:
-        items.append((s, s, f"Force slot rule: {s}"))
+        items.append((s, s, f"Fallback for unidentified Units only: {s}"))
     return items
 
 
@@ -98,6 +115,8 @@ def _on_auto_fix_toggle(self, _context):
 
 
 class HD2DismemberSettings(bpy.types.PropertyGroup):
+    prevent_breakup: BoolProperty(name="Prevent character breakup", default=False, options={"SKIP_SAVE"})
+    protect_parts: BoolProperty(name="Protect torso and helmet visibility", default=False)
     input_patch: StringProperty(
         name="Input Patch",
         subtype="FILE_PATH",
@@ -108,16 +127,8 @@ class HD2DismemberSettings(bpy.types.PropertyGroup):
         subtype="FILE_PATH",
         default="",
     )
-    mode: EnumProperty(
-        name="Mode",
-        items=[
-            ("slot_owner", "Slot Owner (Vanilla)", "Always remap cross-cut weights onto the slot's surviving anchor bone"),
-            ("dominant", "Dominant Side (Custom)", "Keep whichever side of a cut has higher weight sum per vertex"),
-        ],
-        default="slot_owner",
-    )
-    slot_override: EnumProperty(
-        name="Slot Override",
+    unknown_slot: EnumProperty(
+        name="Unidentified Units",
         items=_slot_enum_items,
         default=0,
     )
@@ -142,7 +153,7 @@ class HD2DismemberSettings(bpy.types.PropertyGroup):
 
 
 def _slot_arg(s: HD2DismemberSettings) -> str:
-    return "" if s.slot_override == "AUTO" else s.slot_override
+    return "" if s.unknown_slot == "AUTO" else s.unknown_slot
 
 
 class HD2_OT_dismember_scan_file(bpy.types.Operator):
@@ -162,7 +173,8 @@ class HD2_OT_dismember_scan_file(bpy.types.Operator):
         try:
             reports = patch_file(
                 inp,
-                mode=s.mode,
+                prevent_breakup=s.prevent_breakup,
+                protect_parts=s.protect_parts,
                 slot_override=_slot_arg(s),
                 skip_gore_sections=s.skip_gore_sections,
                 clamp_unsupported_materials=s.clamp_unsupported_materials,
@@ -196,7 +208,8 @@ class HD2_OT_dismember_fix_file(bpy.types.Operator):
             reports = patch_file(
                 inp,
                 out,
-                mode=s.mode,
+                prevent_breakup=s.prevent_breakup,
+                protect_parts=s.protect_parts,
                 slot_override=_slot_arg(s),
                 skip_gore_sections=s.skip_gore_sections,
                 clamp_unsupported_materials=s.clamp_unsupported_materials,
@@ -237,7 +250,7 @@ def _sdkce_active_patch_bundle(sdkce_mod):
     for ent in _iter_active_patch_entries(ap):
         fid = int(getattr(ent, "FileID", 0))
         tid = int(getattr(ent, "TypeID", 0))
-        if tid not in (UNIT_ID, MATERIAL_ID, BONE_ID):
+        if tid not in (UNIT_ID, MATERIAL_ID, BONE_ID, SM_ID):
             continue
         tb = bytes(getattr(ent, "TocData", b"") or b"")
         gb = bytes(getattr(ent, "GpuData", b"") or b"")
@@ -291,8 +304,8 @@ _STATUS = {}
 def _patch_key(mod, s):
     tm = mod.Global_TocManager
     ap = tm.ActivePatch
-    return (id(tm), id(ap), getattr(ap, "Path", ""), s.mode, s.slot_override,
-            s.skip_gore_sections, s.clamp_unsupported_materials)
+    return (id(tm), id(ap), getattr(ap, "Path", ""), s.prevent_breakup, s.unknown_slot,
+            s.skip_gore_sections, s.clamp_unsupported_materials, s.protect_parts)
 
 
 def _signature(mod, s):
@@ -302,7 +315,7 @@ def _signature(mod, s):
         (int(ent.TypeID), int(ent.FileID), crc32(ent.TocData or b""),
          crc32(ent.GpuData or b"") if ent.TypeID == UNIT_ID else 0)
         for ent in _iter_active_patch_entries(ap)
-        if ent.TypeID in (UNIT_ID, MATERIAL_ID, BONE_ID)
+        if ent.TypeID in (UNIT_ID, MATERIAL_ID, BONE_ID, SM_ID)
     )
     stamps = []
     for ext in ("", ".gpu_resources", ".stream"):
@@ -341,15 +354,23 @@ def _plan(mod, s):
     pairs, refs = _sdkce_active_patch_bundle(mod)
     bundle = PatchBundle([te for _, te in pairs] + refs)
     reports = patch_bundle(
-        bundle, mode=s.mode, slot_override=_slot_arg(s),
+        bundle, slot_override=_slot_arg(s),
+        prevent_breakup=s.prevent_breakup,
+        protect_parts=s.protect_parts,
         skip_gore_sections=s.skip_gore_sections,
         clamp_unsupported_materials=s.clamp_unsupported_materials,
     )
     # compare.txt: repeated runs flag the same vertices even when bytes are identical.
-    targets = {r.unit_id for r in reports if r.status == "patched"}
+    targets = {r.unit_id for r in reports if r.status in ("patched", "present")}
     changes = [(ent, te) for ent, te in pairs if te.type_id == UNIT_ID
                and te.file_id in targets
                and (ent.TocData != te.toc_data or ent.GpuData != te.gpu_data)]
+    # TG8_303/dyn.log. Include both companion resources in the SDK transaction.
+    existing = {(te.type_id, te.file_id) for _,te in pairs} | {(te.type_id,te.file_id) for te in refs}
+    for key,te in bundle.entries.items():
+        if key not in existing and te.type_id in (BONE_ID, SM_ID) and te.file_id in targets:
+            pairs.append((None,te))
+            changes.append((None,te))
     return pairs, reports, targets, changes
 
 
@@ -370,18 +391,18 @@ def _disk_state(path, pairs, targets, *, verify=False):
         return memoryview(file.read_bytes()) if file.is_file() else memoryview(b"")
 
     disk = PatchBundle.from_bytes(read_view(""), read_view(".gpu_resources"), read_view(".stream"))
-    ready = 0
+    ready, missing = set(), set()
     for _, te in pairs:
-        if te.type_id != UNIT_ID:
+        if te.type_id != UNIT_ID and not (te.type_id in (BONE_ID,SM_ID) and te.file_id in targets):
             continue
-        actual = disk.get(te.file_id, UNIT_ID)
+        actual = disk.get(te.file_id, te.type_id)
         same = (actual is not None and actual.toc_data == te.toc_data
                 and actual.gpu_data == te.gpu_data and actual.stream_data == te.stream_data)
         if verify and not same:
             raise IOError(f"Unit {te.file_id:016x}: SDK file differs from ActivePatch")
-        if same and te.file_id in targets:
-            ready += 1
-    return ready
+        if te.file_id in targets:
+            (ready if same else missing).add(te.file_id)
+    return len(ready - missing)
 
 
 def _inspect_active(mod, s, *, apply=False, write=None, path=None, report=False):
@@ -389,10 +410,21 @@ def _inspect_active(mod, s, *, apply=False, write=None, path=None, report=False)
     pairs, reports, targets, changes = _plan(mod, s)
     changed = {te.file_id for _, te in changes}
     snapshots = []
+    created = []
     result = None
     try:
         if apply:
             for ent, te in changes:
+                if ent is None:
+                    ent = mod.TocEntry()
+                    ent.FileID, ent.TypeID = te.file_id, te.type_id
+                    ent.IsCreated = True
+                    ent.SetData(bytearray(te.toc_data), bytearray(te.gpu_data), bytearray(te.stream_data), IsModified=True)
+                    if ap.GetEntry(te.file_id, te.type_id) is not None:
+                        raise ValueError("Duplicate SDK companion entry")
+                    created.append((te.file_id,te.type_id))
+                    ap.AddEntry(ent, ReloadUI=False)
+                    continue
                 snapshots.append((ent, ent.TocData, ent.GpuData, ent.StreamData, ent.IsModified))
                 ent.SetData(bytearray(te.toc_data), bytearray(te.gpu_data), ent.StreamData,
                             IsModified=True)
@@ -400,6 +432,8 @@ def _inspect_active(mod, s, *, apply=False, write=None, path=None, report=False)
             result = write(ap, path)
             _disk_state(ap.Path if path is None else path, pairs, targets, verify=True)
     except Exception:
+        for fid, tid in reversed(created):
+            ap.RemoveEntry(fid,tid,ReloadUI=False)
         for ent, td, gd, sd, modified in reversed(snapshots):
             ent.SetData(td, gd, sd, IsModified=modified)
         raise
@@ -415,6 +449,10 @@ def _inspect_active(mod, s, *, apply=False, write=None, path=None, report=False)
     _publish(mod, s, total=len(targets), ready=ready, disk=disk, action=action,
              disk_error=disk_error, changed=len(changed) if apply else 0, reported=report,
              units=len(reports), warnings=sum(len(r.warnings) for r in reports),
+             blocked=sum(r.event_state=="blocked" for r in reports),
+             checked=sum(r.event_state in ("checked","restored") for r in reports),
+             uv=sum(bool(r.visibility_vertices) for r in reports),
+             unknown_materials=sum("unknown" in r.material_state and bool(r.lod_bits) for r in reports),
              unsupported=not s.clamp_unsupported_materials and any(
                  "0 BI1/BI2" in w for r in reports for w in r.warnings))
     if report:
@@ -578,9 +616,7 @@ def _parse_int_id(val) -> int | None:
 
 
 def _resolve_mesh_slot(obj, slot_override: str, sdkce_mod) -> tuple[str, str]:
-    """Resolve ``(slot, source)`` for a mesh object (override -> SDKCE unit -> name)."""
-    if slot_override:
-        return slot_override, "override"
+    """Resolve ``(slot, source)`` for a mesh object (SDKCE unit -> name -> fallback)."""
     if sdkce_mod is not None:
         tm = sdkce_mod.Global_TocManager
         for prop_key in ("Z_ObjectID", "unit_id"):
@@ -604,12 +640,15 @@ def _resolve_mesh_slot(obj, slot_override: str, sdkce_mod) -> tuple[str, str]:
             if not tb:
                 continue
             try:
-                cust_slot = parse_customization_info(UnitFile.from_bytes(tb, b"").cust_raw).get("slot", "")
+                cust_slot = resolve_slot(parse_customization_info(UnitFile.from_bytes(tb, b"").cust_raw).get("slot", ""), uid)
             except Exception:
                 cust_slot = ""
             if cust_slot:
                 return cust_slot, "unit"
-    return infer_slot_from_name(obj.name), "name"
+    inferred = infer_slot_from_name(obj.name)
+    if inferred:
+        return inferred, "name"
+    return slot_override, "fallback"
 
 
 class HD2_OT_dismember_preview(bpy.types.Operator):
@@ -665,7 +704,7 @@ class HD2_OT_dismember_preview(bpy.types.Operator):
                 bnames = []
                 ws = []
                 for gr in v.groups:
-                    if gr.group < len(vg_names) and gr.weight > 0.001 and vg_names[gr.group] != pv_name:
+                    if gr.group < len(vg_names) and gr.weight > 0 and vg_names[gr.group] != pv_name:
                         bnames.append(vg_names[gr.group])
                         ws.append(gr.weight)
                 # Keep top 4 influences like game vertex buffer
@@ -674,11 +713,13 @@ class HD2_OT_dismember_preview(bpy.types.Operator):
                     slot,
                     [p[1] for p in pairs],
                     [p[0] for p in pairs],
-                    mode=s.mode,
                     available_bones=avail,
+                    waist_bit=32 if slot == "Torso" and "hips" in avail else 0,
                 )
                 if g2 != 0:
                     flagged_indices.append(v.index)
+                    if slot == "Torso" and g2 & 32:
+                        bit_counts[32] = bit_counts.get(32, 0) + 1
                     for rule in SLOT_RULES[slot]:
                         if g2 & rule.bit:
                             bit_counts[rule.bit] = bit_counts.get(rule.bit, 0) + 1
@@ -708,7 +749,7 @@ class HD2_OT_dismember_preview(bpy.types.Operator):
                 clean_entries.append((obj.name, slot, n_verts))
 
         lines = [
-            f"=== Viewport Preview (selected: {len(meshes)}, mode: {s.mode}) ===",
+            f"=== Viewport Preview (selected: {len(meshes)}) ===",
             (
                 f"With seams: {len(seam_entries)} | Clean: {len(clean_entries)} | "
                 f"Skipped: {len(skipped_entries)} | Flagged verts: {total_flagged}"
@@ -752,7 +793,7 @@ class HD2_OT_dismember_preview(bpy.types.Operator):
         if not seam_entries and not clean_entries:
             unknown = [nm for nm, sl, _r in skipped_entries if sl == "?"]
             if unknown:
-                self.report({"WARNING"}, f"{s.last_summary} — {T('No slot detected; set Slot Override first')}")
+                self.report({"WARNING"}, f"{s.last_summary} — {T('No slot detected; check Unidentified Units')}")
             else:
                 self.report({"INFO"}, s.last_summary)
         elif not seam_entries:

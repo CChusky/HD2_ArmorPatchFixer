@@ -746,6 +746,7 @@ class UnitFile:
     material_ids: list[int] = field(default_factory=list)
     end_raw: bytes = b""
     gpu_data: bytes = b""
+    header_gap: bytes = b""
 
     @classmethod
     def from_bytes(cls, toc: bytes, gpu: bytes = b"") -> "UnitFile":
@@ -786,6 +787,9 @@ class UnitFile:
             nxt = _next_off(u.pre_light_off, u.light_off)
             u.wwise_raw = toc[u.wwise_off : nxt]
         if u.pre_light_off > 0:
+            # Andrea_FS37_SC15/capture.log: header ends at 0x80, pre_light starts at 0x90.
+            if not u.wwise_raw and 0x80 < u.pre_light_off <= u.light_off <= len(toc):
+                u.header_gap = toc[0x80:u.pre_light_off]
             u.pre_light_raw = toc[u.pre_light_off : u.light_off]
 
         nxt_light = _next_off(u.lod_group_off, u.transform_off, u.cust_off, u.unk_h1_off, u.conn_off, u.bi_off, u.si_off, u.mi_off)
@@ -878,6 +882,7 @@ class UnitFile:
         # Placeholder header (128 bytes? check exact size)
         hdr_size = 5 * 8 + 4 * 2 + 4 * 5 + 8 + 4 * 7 + 8 + 4 + 12
         ms.write(b"\x00" * hdr_size)
+        ms.write(self.header_gap)
 
         if self.wwise_raw:
             self.wwise_off = ms.tell()

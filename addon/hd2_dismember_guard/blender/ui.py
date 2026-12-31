@@ -63,6 +63,13 @@ class HD2_PT_dismember_panel(bpy.types.Panel):
                 box.label(text=T("Export copy verified"), icon="EXPORT")
             elif status["action"] == "applied":
                 box.label(text=T("Memory only · {} changed").format(status["changed"]), icon="INFO")
+            if status.get("checked") or status.get("blocked"):
+                box.label(text=T("Torso routes {} · blocked {}").format(status["checked"], status["blocked"]),
+                          icon="ERROR" if status["blocked"] else "INFO")
+            if status.get("unknown_materials"):
+                box.label(text=T("Unverified materials on {} units").format(status["unknown_materials"]), icon="ERROR")
+            if status.get("uv"):
+                box.label(text=T("UV protection on {} units").format(status["uv"]))
             if status["unsupported"]:
                 box.label(text=T("Some shaders ignore BI2"), icon="ERROR")
                 box.label(text=T("Review Clamp Unsupported Shaders"))
@@ -76,8 +83,19 @@ class HD2_PT_dismember_panel(bpy.types.Panel):
 
         box = layout.box()
         box.label(text=T("Rule Options"), icon="MOD_ARMATURE")
-        box.prop(s, "mode", text=T("Mode"))
-        box.prop(s, "slot_override", text=T("Slot Override"))
+        box.prop(s, "prevent_breakup", text=T("Prevent character breakup"))
+        if s.prevent_breakup:
+            box.label(text=T("Merge parts into Torso, hide originals"), icon="ARMATURE_DATA")
+            box.label(text=T("Experimental UV shift · check textures"))
+            box.label(text=T("Active patch parts only. Visual effect only."))
+            box.label(text=T("Apply or auto-save changes the patch"), icon="ERROR")
+            box.label(text=T("Reload the original to undo"))
+        box = box.column()
+        box.enabled = not s.prevent_breakup
+        box.prop(s, "protect_parts", text=T("Protect torso and helmet visibility"))
+        if s.protect_parts and not s.prevent_breakup:
+            box.label(text=T("UV0 shift · parts stay separate"))
+        box.prop(s, "unknown_slot", text=T("Unidentified Units"))
         box.prop(s, "skip_gore_sections", text=T("Skip Gore (MGibs)"))
         box.prop(s, "clamp_unsupported_materials", text=T("Clamp Unsupported Shaders"))
 
@@ -92,6 +110,7 @@ class HD2_PT_dismember_panel(bpy.types.Panel):
         box = layout.box()
         box.label(text=T("Viewport Preview"), icon="EDITMODE_HLT")
         row = box.row(align=True)
+        row.enabled = not s.prevent_breakup
         row.operator("hd2_dismember.preview", text=T("Preview Cut Vertices"), icon="VERTEXSEL")
         row.operator("hd2_dismember.clear_preview", text=T("Clear Preview"), icon="X")
 

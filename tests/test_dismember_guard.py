@@ -170,6 +170,10 @@ def _make_synthetic_unit(
         transform_matrices=[_ident_st() for _ in range(nt)],
         transform_name_hashes=hashes,
         cust_raw=_make_cust(slot),
+        # Chest302/template.log. Tests of BI encoding require a routable torso.
+        conn_raw=(struct.pack("<I",5)+b"".join(struct.pack("<III",murmur32_hash(n),0,f)
+                  for n,f in zip(("l_shoulder","r_shoulder","l_thigh","r_thigh","head"),(0,0,2,2,0)))
+                  if slot == "Torso" else b""),
         bone_infos=bone_infos,
         stream_infos=[si],
         stream_unk=[0x1111],
@@ -193,16 +197,21 @@ class DismemberRuleTests(unittest.TestCase):
         self.assertEqual(g2, 4 | 8 | 16)
         self.assertEqual(g1, ["hips", "hips", "hips", "neck"])
 
-    def test_dominant_mode_switches_direction(self) -> None:
-        g2, g1 = evaluate_vertex_dismemberment(
-            "Torso",
-            ["l_shoulder", "l_clavicle", "", ""],
-            [0.8, 0.2, 0.0, 0.0],
-            mode="dominant",
-        )
-        self.assertEqual(g2, 1)
-        self.assertEqual(g1[1], "l_shoulder")
-        self.assertEqual(g1[0], "l_shoulder")
+    def test_unit_owns_vertex_even_for_legacy_mode(self) -> None:
+        for slot, foreign, owner in (
+            ("Torso", "l_shoulder", "l_clavicle"),
+            ("LeftArm", "l_clavicle", "l_shoulder"),
+            ("Hip", "l_knee", "l_thigh"),
+            ("LeftLeg", "l_thigh", "l_knee"),
+            ("Helmet", "neck", "head"),
+        ):
+            for weight in (0.2, 0.5, 0.8, 1.0):
+                for legacy in ({}, {"mode": "dominant"}, {"mode": "slot_owner"}):
+                    with self.subTest(slot=slot, weight=weight, legacy=legacy):
+                        mask, names = evaluate_vertex_dismemberment(
+                            slot, [foreign, owner], [weight, 1 - weight], **legacy)
+                        self.assertTrue(mask)
+                        self.assertEqual(names, [owner, owner])
 
     def test_hip_and_limbs_rules(self) -> None:
         g2_h, g1_h = evaluate_vertex_dismemberment("Hip", ["spine1", "l_knee", "hips", ""], [0.4, 0.2, 0.4, 0.0])
@@ -269,7 +278,7 @@ class DismemberPatcherTests(unittest.TestCase):
             lod1_remap_names=("r_thigh", "l_thigh", "head", "neck", "chest", "spine1", "hips"),
             bw_fmt=29,
         )
-        nt, ng, rep = patch_unit_bytes(toc, gpu, unit_id=0x1234)
+        nt, ng, rep = patch_unit_bytes(toc, gpu, unit_id=0x1234, enabled_bits=31)
         self.assertEqual(rep.status, "patched")
         self.assertEqual(rep.old_bone_index_groups, 1)
         self.assertEqual(rep.new_bone_index_groups, 3)
@@ -299,7 +308,7 @@ class DismemberPatcherTests(unittest.TestCase):
         self.assertEqual(_row(5), ([0, 1, 0, 0], [6, 6, 0, 0], (12, 0, 0, 0)))
 
         # Idempotent: running again yields identical bytes
-        nt2, ng2, rep2 = patch_unit_bytes(nt, ng, unit_id=0x1234)
+        nt2, ng2, rep2 = patch_unit_bytes(nt, ng, unit_id=0x1234, enabled_bits=31)
         self.assertEqual(rep2.status, "patched")
         self.assertEqual(nt2, nt)
         self.assertEqual(ng2, ng)

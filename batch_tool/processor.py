@@ -29,15 +29,16 @@ _TRIPLET_EXTS = ("", ".gpu_resources", ".stream")
 @dataclass
 class BatchOptions:
     fix_dismember: bool = True
-    mode: str = "slot_owner"  # "slot_owner" | "dominant"
     skip_gore_sections: bool = True
-    clamp_unsupported_materials: bool = True
+    clamp_unsupported_materials: bool = False
     fix_lod_shifts: bool = True
     dry_run: bool = False
     in_place: bool = False
     output_dir: str = ""
     backup_before_overwrite: bool = True
     recursive: bool = False
+    prevent_breakup: bool = False
+    protect_parts: bool = False
 
 
 @dataclass
@@ -166,22 +167,24 @@ def resolve_output_path(patch_path: Path, opts: BatchOptions, common_base: Path 
 def _process_bundle(bundle: PatchBundle, opts: BatchOptions) -> tuple[list[UnitReport], list[ExtraFixResult], int, int, int, int, bool]:
     extra_results = apply_extra_fixes_to_bundle(
         bundle,
-        fix_lod=opts.fix_lod_shifts,
+        fix_lod=opts.fix_lod_shifts and not opts.prevent_breakup,
         dry_run=opts.dry_run,
     )
     lod_fixed_units = sum(1 for r in extra_results if r.lod_fixed)
 
     reports: list[UnitReport] = []
-    if opts.fix_dismember:
+    if opts.fix_dismember or opts.prevent_breakup:
         reports = patch_bundle(
             bundle,
-            mode=opts.mode,
+            prevent_breakup=opts.prevent_breakup,
+            protect_parts=opts.protect_parts,
             skip_gore_sections=opts.skip_gore_sections,
             clamp_unsupported_materials=opts.clamp_unsupported_materials,
             dry_run=opts.dry_run,
         )
     units_scanned = len(reports)
-    dismember_patched = sum(1 for r in reports if r.status in ("patched", "ok") and r.vertices_flagged > 0)
+    dismember_patched = sum(1 for r in reports if r.status in ("patched", "ok")
+                            and (r.vertices_flagged > 0 or r.lod_bits or r.merge_action or r.visibility_changed))
     verts_flagged = sum(r.vertices_flagged for r in reports)
     warnings_count = sum(len(r.warnings) for r in reports)
     changed = (dismember_patched > 0) or (lod_fixed_units > 0)
@@ -242,7 +245,8 @@ def process_zip_file(
 
                     if changed:
                         res.zip_patches_changed += 1
-                        res.inner_notes.append(f"{norm_member}: dism={d_pat}({v_flag}v) lod={sum(1 for r in extra_results if r.lod_fixed)}")
+                        res.inner_notes.append(f"{norm_member}: prevent-breakup={d_pat}" if opts.prevent_breakup
+                                               else f"{norm_member}: dism={d_pat}({v_flag}v) lod={sum(1 for r in extra_results if r.lod_fixed)}")
                         if not opts.dry_run:
                             bundle.write_files(extracted_patch)
                             for ext in _TRIPLET_EXTS:
@@ -329,12 +333,12 @@ def process_patch_file(
     res = PatchResult(path=patch_path)
     try:
         bundle = PatchBundle.from_file(patch_path)
+        reports, extra_results, u_scan, d_pat, v_flag, w_cnt, changed = _process_bundle(bundle, opts)
     except Exception as exc:
         res.status = "error"
         res.error = str(exc)
         return res
 
-    reports, extra_results, u_scan, d_pat, v_flag, w_cnt, changed = _process_bundle(bundle, opts)
     res.extra_results = extra_results
     res.lod_fixed_units = sum(1 for r in extra_results if r.lod_fixed)
     res.unit_reports = reports

@@ -20,12 +20,6 @@ class CutRule:
     foreign_bones: frozenset[str]
     # Anchor bone on the owning (surviving) side of the slot
     owner_anchor: str
-    # Anchor bone on the foreign side (used only in "dominant" mode when vertex belongs to foreign side)
-    foreign_anchor: str
-    # Optional direct per-bone override for owner anchor
-    owner_anchor_map: tuple[tuple[str, str], ...] = ()
-    # Bones considered strictly on the owner side for dominant-side checks
-    owner_bones: frozenset[str] = frozenset()
 
 
 _L_ARM_BONES = frozenset({
@@ -53,46 +47,39 @@ _TORSO_CORE_BONES = frozenset({"spine1", "spine2", "chest", "neck", "hips"})
 
 
 SLOT_RULES: dict[str, tuple[CutRule, ...]] = {
+    "Helmet": (
+        CutRule(1, "head", frozenset(), "head"),
+    ),
     "Torso": (
         CutRule(
             bit=1,
             name="left_arm",
             foreign_bones=_L_ARM_BONES,
             owner_anchor="l_clavicle",
-            foreign_anchor="l_shoulder",
-            owner_bones=frozenset({"l_clavicle", "chest", "spine2", "spine1"}),
         ),
         CutRule(
             bit=2,
             name="right_arm",
             foreign_bones=_R_ARM_BONES,
             owner_anchor="r_clavicle",
-            foreign_anchor="r_shoulder",
-            owner_bones=frozenset({"r_clavicle", "chest", "spine2", "spine1"}),
         ),
         CutRule(
             bit=4,
             name="left_leg",
             foreign_bones=_L_LEG_BONES,
             owner_anchor="hips",
-            foreign_anchor="l_thigh",
-            owner_bones=frozenset({"hips", "spine1", "spine2"}),
         ),
         CutRule(
             bit=8,
             name="right_leg",
             foreign_bones=_R_LEG_BONES,
             owner_anchor="hips",
-            foreign_anchor="r_thigh",
-            owner_bones=frozenset({"hips", "spine1", "spine2"}),
         ),
         CutRule(
             bit=16,
             name="head",
             foreign_bones=frozenset({"head"}),
             owner_anchor="neck",
-            foreign_anchor="head",
-            owner_bones=frozenset({"neck", "chest", "spine2", "spine1"}),
         ),
     ),
     "Hip": (
@@ -101,24 +88,18 @@ SLOT_RULES: dict[str, tuple[CutRule, ...]] = {
             name="torso",
             foreign_bones=_SPINE_BONES | {"l_clavicle", "r_clavicle"} | _L_ARM_BONES | _R_ARM_BONES,
             owner_anchor="hips",
-            foreign_anchor="spine1",
-            owner_bones=frozenset({"hips", "l_thigh", "r_thigh"}),
         ),
         CutRule(
             bit=2,
             name="left_lower_leg",
             foreign_bones=_L_LOWER_LEG_BONES,
             owner_anchor="l_thigh",
-            foreign_anchor="l_knee",
-            owner_bones=frozenset({"l_thigh", "hips", "spine1"}),
         ),
         CutRule(
             bit=4,
             name="right_lower_leg",
             foreign_bones=_R_LOWER_LEG_BONES,
             owner_anchor="r_thigh",
-            foreign_anchor="r_knee",
-            owner_bones=frozenset({"r_thigh", "hips", "spine1"}),
         ),
     ),
     "LeftArm": (
@@ -127,8 +108,6 @@ SLOT_RULES: dict[str, tuple[CutRule, ...]] = {
             name="shoulder",
             foreign_bones=_SPINE_BONES | {"l_clavicle", "r_clavicle", "hips"} | _R_ARM_BONES,
             owner_anchor="l_shoulder",
-            foreign_anchor="l_clavicle",
-            owner_bones=_L_ARM_BONES,
         ),
     ),
     "RightArm": (
@@ -137,28 +116,23 @@ SLOT_RULES: dict[str, tuple[CutRule, ...]] = {
             name="shoulder",
             foreign_bones=_SPINE_BONES | {"l_clavicle", "r_clavicle", "hips"} | _L_ARM_BONES,
             owner_anchor="r_shoulder",
-            foreign_anchor="r_clavicle",
-            owner_bones=_R_ARM_BONES,
         ),
     ),
     "LeftLeg": (
         CutRule(
             bit=1,
             name="knee",
-            foreign_bones=frozenset({"l_thigh", "hips", "spine1", "spine2", "chest"}),
+            # TG8_303/elbow.log: a positive elbow weight survives the original knee mask.
+            foreign_bones=_L_ARM_BONES | _R_ARM_BONES | {"l_thigh", "hips", "spine1", "spine2", "chest"},
             owner_anchor="l_knee",
-            foreign_anchor="l_thigh",
-            owner_bones=_L_LOWER_LEG_BONES,
         ),
     ),
     "RightLeg": (
         CutRule(
             bit=1,
             name="knee",
-            foreign_bones=frozenset({"r_thigh", "hips", "spine1", "spine2", "chest"}),
+            foreign_bones=_L_ARM_BONES | _R_ARM_BONES | {"r_thigh", "hips", "spine1", "spine2", "chest"},
             owner_anchor="r_knee",
-            foreign_anchor="r_thigh",
-            owner_bones=_R_LOWER_LEG_BONES,
         ),
     ),
 }
@@ -169,7 +143,6 @@ _KNOWN_NON_DISMEMBER_SLOTS = (
     "LeftShoulder",
     "RightShoulder",
     "Shoulder",
-    "Helmet",
     "Cape",
     "Backpack",
 )
@@ -187,12 +160,12 @@ def infer_slot_from_name(name: str) -> str:
     """Infer a Helldivers 2 armor slot name from a Blender object name.
 
     Returns one of ``SUPPORTED_SLOTS``, a known non-dismemberable slot name
-    (e.g. ``Helmet``, ``LeftShoulder``), or ``""`` if unrecognized.
+    (e.g. ``LeftShoulder``), or ``""`` if unrecognized.
     """
     if not name:
         return ""
     low = name.lower()
-    # Check non-dismemberable slots first so e.g. Helmet/Shoulder are never misread.
+    # Check non-dismemberable slots first so shoulder pieces are never misread.
     for cand in _KNOWN_NON_DISMEMBER_SLOTS:
         if _name_has_slot_token(low, cand):
             return cand
@@ -222,9 +195,10 @@ def evaluate_vertex_dismemberment(
     bone_names: Sequence[str],
     weights: Sequence[float],
     *,
-    mode: str = "slot_owner",
+    mode: str | None = None,
     enabled_bits: int | None = None,
     available_bones: Mapping[str, object] | None = None,
+    waist_bit: int = 0,
 ) -> tuple[int, list[str]]:
     """Compute ``(g2_bitmask, g1_bone_names)`` for a single vertex.
 
@@ -238,15 +212,22 @@ def evaluate_vertex_dismemberment(
     weights:
         Matching float weights from ``bone_weight``.
     mode:
-        ``"slot_owner"`` (vanilla default: always redirect the foreign side to
-        the slot's surviving anchor bone) or ``"dominant"`` (keep whichever side
-        of a cut has higher weight sum on this vertex).
+        Ignored for compatibility with older Python callers. The Unit owns the vertex.
     enabled_bits:
         Optional bitmask restricting which cut rules are active.
     available_bones:
         Optional mapping of bones present in the Unit's ``TransformInfo``; used
         to fall back gracefully when a preferred anchor bone is missing.
     """
+    # slot_evidence/contract.log Helmet, binding_check/verified.log helmet_table_*.
+    if slot == "Helmet":
+        if (enabled_bits is not None and not enabled_bits & 1) or (
+            available_bones is not None and "head" not in available_bones
+        ):
+            return 0, list(bone_names)
+        result = ["head" if w > 0 else n for n, w in zip(bone_names, weights)]
+        result.extend(bone_names[len(result):])
+        return int(result != list(bone_names)), result
     rules = SLOT_RULES.get(slot)
     if not rules:
         return 0, list(bone_names)
@@ -256,12 +237,11 @@ def evaluate_vertex_dismemberment(
     active = [
         (i, nm, float(w))
         for i, (nm, w) in enumerate(zip(bone_names, weights))
-        if w > 0.001 and nm
+        # Andrea_FS37_SC15/tiny.log: half 0x1400 (1/1024) still pulls on the broken side.
+        if w > 0 and nm
     ]
     if not active:
         return 0, out_names
-
-    active_set = {nm for _i, nm, _w in active}
 
     def _pick_anchor(preferred: str, fallbacks: Sequence[str]) -> str | None:
         if available_bones is None or preferred in available_bones:
@@ -274,28 +254,10 @@ def evaluate_vertex_dismemberment(
     for rule in rules:
         if enabled_bits is not None and not (enabled_bits & rule.bit):
             continue
-        foreign_hits = [a for a in active if a[1] in rule.foreign_bones]
-        if not foreign_hits:
+        # Owner21/before.log, engine.log 002bf574/002bf5c8 and shader.log v8/v7.
+        # The Unit selects its alternate palette. Weight magnitude cannot change ownership.
+        if not any(nm in rule.foreign_bones for _, nm, _ in active):
             continue
-
-        if mode == "dominant":
-            w_foreign = sum(w for _i, _nm, w in foreign_hits)
-            w_owner = sum(w for _i, nm, w in active if nm in rule.owner_bones)
-            if w_foreign > w_owner and w_owner > 0.0:
-                # Vertex belongs to the foreign side: keep foreign, redirect owner side
-                anchor = _pick_anchor(rule.foreign_anchor, [nm for _i, nm, _w in foreign_hits])
-                if anchor is None:
-                    continue
-                changed = False
-                for i, nm, _w in active:
-                    if nm in rule.owner_bones and out_names[i] != anchor:
-                        out_names[i] = anchor
-                        changed = True
-                if changed:
-                    g2_mask |= rule.bit
-                continue
-
-        # Default "slot_owner" mode: redirect foreign-side weights to slot's owner anchor
         fallbacks: list[str] = []
         if slot == "Torso" and rule.name == "head":
             fallbacks = ["chest", "spine2", "spine1"]
@@ -322,4 +284,14 @@ def evaluate_vertex_dismemberment(
         if changed:
             g2_mask |= rule.bit
 
+    # CHAIN hips/spine1 in contract.log. DXBC shader.log uses ONE alternate
+    # palette per vertex, so a thigh fallback must also survive a waist cut.
+    if (slot == "Torso" and waist_bit
+            and (enabled_bits is None or enabled_bits & waist_bit)):
+        anchor = _pick_anchor("spine1", ["spine2", "chest"])
+        if anchor:
+            for i, nm, _ in active:
+                if nm == "hips" or nm in _L_LEG_BONES or nm in _R_LEG_BONES:
+                    out_names[i] = anchor
+                    g2_mask |= waist_bit
     return g2_mask, out_names

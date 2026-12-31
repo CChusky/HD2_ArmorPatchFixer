@@ -28,7 +28,7 @@ from processor import (
     process_batch,
 )
 
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.3.0"
 
 _TEXT = {
     "zh": {
@@ -41,12 +41,13 @@ _TEXT = {
         "recursive": "扫描子文件夹",
         "options": "修复选项",
         "fix_dismember": "断肢防拉丝（重建 bone_index[1]+[2]）",
+        "protect_parts": "防止躯干和头盔被裁掉（UV0，保留断肢）",
+        "prevent_breakup": "阻止角色被击碎（把所有部件合并到胸腔，隐藏原部件）",
+        "merge_hint": "实验性外观合并，含 UV 平移，请检查贴图与警告。恢复分件需原始补丁。",
+        "merge_done": "阻止角色被击碎 · {tot} 个文件 · 涉及 {d} 个部件 · {w} 个警告 · {e} 个错误",
         "clamp_ac": "无 BI2 着色器改写 g0 防拉丝（alphaclip+ 等）",
         "skip_gore": "跳过血肉断面 (MGibs)",
         "fix_lod": "修复 LOD1–3 偏移/错位（如头盔拉远掉脚下）",
-        "mode": "换绑模式：",
-        "mode_owner": "部位归属（原版默认）",
-        "mode_dom": "主权重侧（合并全身）",
         "output": "输出方式",
         "out_separate": "输出到独立文件夹（安全，保留原文件）：",
         "browse": "浏览...",
@@ -79,12 +80,13 @@ _TEXT = {
         "recursive": "Include subfolders",
         "options": "Fix Options",
         "fix_dismember": "Dismemberment anti-stretch (rebuild bone_index[1]+[2])",
+        "protect_parts": "Protect torso and helmet visibility (UV0)",
+        "prevent_breakup": "Prevent character breakup (merge all parts into Torso, hide originals)",
+        "merge_hint": "Experimental UV shift. Check textures and warnings. Restore from the original.",
+        "merge_done": "Prevent character breakup · {tot} files · {d} units · {w} warnings · {e} errors",
         "clamp_ac": "Clamp non-BI2 shaders in g0 (alphaclip+, etc.)",
         "skip_gore": "Skip gore/stump sections (MGibs)",
         "fix_lod": "Fix shifted LOD1–3 meshes (e.g. helmet dropping on zoom-out)",
-        "mode": "Remap mode:",
-        "mode_owner": "Slot Owner (Vanilla)",
-        "mode_dom": "Dominant Side (Merged)",
         "output": "Output Mode",
         "out_separate": "Write to separate folder (safe, keeps originals):",
         "browse": "Browse...",
@@ -225,7 +227,9 @@ def _format_result(r: PatchResult) -> list[str]:
     parts = [f"units={r.units_scanned}"]
     if r.zip_patches_total:
         parts.insert(0, f"zip={r.zip_patches_changed}/{r.zip_patches_total}")
-    if r.dismember_patched or r.verts_flagged:
+    if any(u.merge_action for u in r.unit_reports):
+        parts.append(f"prevent-breakup={r.dismember_patched}")
+    elif r.dismember_patched or r.verts_flagged:
         parts.append(f"dismember={r.dismember_patched}({r.verts_flagged}v)")
     if r.lod_fixed_units:
         parts.append(f"lod_fix={r.lod_fixed_units}")
@@ -241,6 +245,17 @@ def _format_result(r: PatchResult) -> list[str]:
         if er.lod_fixed:
             lines.append(f"          [LOD]   unit={er.unit_id:016x} synced LOD{er.lod_fixed} -> LOD0 (max shift {er.lod_shift_m:.3f} m)")
     for ur in r.unit_reports:
+        if ur.event_state or ur.material_state:
+            lines.append(f"          [CHECK] {ur.unit_id:016x} {ur.slot} events={ur.event_state or '-'} "
+                         f"material={ur.material_state or '-'} LOD masks={ur.lod_bits} UV changed={ur.visibility_changed}")
+        if ur.visibility_vertices:
+            action = "shift" if ur.visibility_changed else "present"
+            lines.append(f"          [UV0]   {ur.unit_id:016x} {ur.slot} {action} vertices={ur.visibility_vertices} (all LODs)")
+        if ur.merge_action:
+            lines.append(f"          [MERGE] {ur.status} {ur.unit_id:016x} {ur.body_type} {ur.slot} -> {ur.merge_action}")
+        if ur.status == "skipped" and ur.slot and ur.vertices_total and not ur.vertices_flagged:
+            lines.append(f"          [SCAN]  unit={ur.unit_id:016x} slot={ur.slot} "
+                         f"flagged=0/{ur.vertices_total} (LOD0), unchanged")
         if ur.status in ("patched", "ok") and ur.vertices_flagged > 0:
             lines.append(
                 f"          [DISM]  unit={ur.unit_id:016x} slot={ur.slot} "
@@ -266,15 +281,16 @@ class BatchApp:
 
         self.var_recursive = tk.BooleanVar(value=False)
         self.var_dismember = tk.BooleanVar(value=True)
-        self.var_clamp = tk.BooleanVar(value=True)
+        self.var_merge = tk.BooleanVar(value=False)
+        self.var_parts = tk.BooleanVar(value=False)
+        self.var_clamp = tk.BooleanVar(value=False)
         self.var_skip_gore = tk.BooleanVar(value=True)
         self.var_lod = tk.BooleanVar(value=True)
-        self.var_mode = tk.StringVar(value="slot_owner")
         self.var_inplace = tk.BooleanVar(value=False)
         self.var_outdir = tk.StringVar(value="")
         self.var_status = tk.StringVar(value="")
 
-        self.root.geometry("820x660")
+        self.root.geometry("840x720")
         self.root.minsize(700, 560)
         self._setup_fonts()
         self._build_ui()
@@ -506,7 +522,7 @@ class BatchApp:
         self.frm_opt.pack(fill="x", **pad)
         grid = ttk.Frame(self.frm_opt)
         grid.pack(fill="x", padx=6, pady=4)
-        self.chk_dism = ttk.Checkbutton(grid, variable=self.var_dismember)
+        self.chk_dism = ttk.Checkbutton(grid, variable=self.var_dismember, command=self._merge_state)
         self.chk_dism.grid(row=0, column=0, sticky="w", padx=(0, 16))
         self.chk_clamp = ttk.Checkbutton(grid, variable=self.var_clamp)
         self.chk_clamp.grid(row=0, column=1, sticky="w")
@@ -514,13 +530,12 @@ class BatchApp:
         self.chk_lod.grid(row=1, column=0, sticky="w", padx=(0, 16))
         self.chk_gore = ttk.Checkbutton(grid, variable=self.var_skip_gore)
         self.chk_gore.grid(row=2, column=0, sticky="w", padx=(0, 16))
-        mode_fr = ttk.Frame(grid)
-        mode_fr.grid(row=1, column=1, sticky="w")
-        self.lbl_mode = ttk.Label(mode_fr)
-        self.lbl_mode.pack(side="left")
-        self.cmb_mode = ttk.Combobox(mode_fr, state="readonly", width=22)
-        self.cmb_mode.pack(side="left", padx=4)
-        self.cmb_mode.bind("<<ComboboxSelected>>", self._on_mode_change)
+        self.chk_parts = ttk.Checkbutton(grid, variable=self.var_parts)
+        self.chk_parts.grid(row=1, column=1, sticky="w")
+        self.chk_merge = ttk.Checkbutton(grid, variable=self.var_merge, command=self._merge_state)
+        self.chk_merge.grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        self.lbl_merge = ttk.Label(grid)
+        self.lbl_merge.grid(row=4, column=0, columnspan=2, sticky="w", padx=20)
 
         # Output section
         self.frm_out = ttk.LabelFrame(self.root)
@@ -573,12 +588,12 @@ class BatchApp:
         self.chk_recursive.config(text=self._t("recursive"))
         self.frm_opt.config(text=self._t("options"))
         self.chk_dism.config(text=self._t("fix_dismember"))
+        self.chk_parts.config(text=self._t("protect_parts"))
+        self.chk_merge.config(text=self._t("prevent_breakup"))
+        self.lbl_merge.config(text=self._t("merge_hint"))
         self.chk_clamp.config(text=self._t("clamp_ac"))
         self.chk_gore.config(text=self._t("skip_gore"))
         self.chk_lod.config(text=self._t("fix_lod"))
-        self.lbl_mode.config(text=self._t("mode"))
-        self.cmb_mode["values"] = [self._t("mode_owner"), self._t("mode_dom")]
-        self.cmb_mode.current(0 if self.var_mode.get() == "slot_owner" else 1)
         self.frm_out.config(text=self._t("output"))
         self.rad_sep.config(text=self._t("out_separate"))
         self.btn_browse.config(text=self._t("browse"))
@@ -599,8 +614,11 @@ class BatchApp:
         self.lang = "en" if self.lang == "zh" else "zh"
         self._apply_lang()
 
-    def _on_mode_change(self, _evt=None) -> None:
-        self.var_mode.set("slot_owner" if self.cmb_mode.current() == 0 else "dominant")
+    def _merge_state(self) -> None:
+        enabled = self.var_merge.get()
+        self.chk_parts.configure(state="disabled" if enabled or not self.var_dismember.get() else "normal")
+        for control in (self.chk_dism, self.chk_clamp, self.chk_gore, self.chk_lod):
+            control.configure(state="disabled" if enabled else "normal")
 
     def _update_out_state(self) -> None:
         st = "disabled" if self.var_inplace.get() else "normal"
@@ -678,6 +696,7 @@ class BatchApp:
         for btn in (self.btn_add_files, self.btn_add_folder, self.btn_remove, self.btn_clear, self.btn_scan, self.btn_fix):
             btn.config(state=st)
         self.btn_stop.config(state="normal" if running else "disabled")
+        self.chk_merge.configure(state=st)
 
     def _start_run(self, *, dry_run: bool) -> None:
         if not self.patch_paths:
@@ -689,7 +708,8 @@ class BatchApp:
 
         opts = BatchOptions(
             fix_dismember=self.var_dismember.get(),
-            mode=self.var_mode.get(),
+            prevent_breakup=self.var_merge.get(),
+            protect_parts=self.var_parts.get(),
             skip_gore_sections=self.var_skip_gore.get(),
             clamp_unsupported_materials=self.var_clamp.get(),
             fix_lod_shifts=self.var_lod.get(),
@@ -739,6 +759,8 @@ class BatchApp:
                     warn = sum(r.warnings_count for r in results)
                     err = sum(1 for r in results if r.status == "error")
                     key = "done_scan" if dry_run else "done_fix"
+                    if self.var_merge.get():
+                        key = "merge_done"
                     summary = self._t(key).format(tot=len(results), need=need, d=d_u, v=verts, l=lod_u, w=warn, e=err)
                     self.var_status.set(summary)
                     self.log.insert("end", "\n" + summary + "\n")
@@ -790,9 +812,10 @@ def _run_cli(args: argparse.Namespace) -> int:
         return 1
     opts = BatchOptions(
         fix_dismember=not args.no_dismember,
-        mode=args.mode,
+        prevent_breakup=args.prevent_breakup,
+        protect_parts=args.part_visibility and not args.no_part_visibility,
         skip_gore_sections=not args.keep_gore,
-        clamp_unsupported_materials=not args.no_clamp,
+        clamp_unsupported_materials=args.clamp and not args.no_clamp,
         fix_lod_shifts=not args.no_lod,
         dry_run=args.dry_run,
         in_place=args.in_place,
@@ -830,9 +853,14 @@ def main() -> int:
     parser.add_argument("-r", "--recursive", action="store_true", help="Scan subfolders")
     parser.add_argument("-o", "--output-dir", default="", help="Output directory")
     parser.add_argument("--in-place", action="store_true", help="Overwrite originals (with backup)")
-    parser.add_argument("--mode", choices=("slot_owner", "dominant"), default="slot_owner")
     parser.add_argument("--no-dismember", action="store_true")
+    parser.add_argument("--prevent-breakup", action="store_true",
+                        help="Prevent character breakup / 阻止角色被击碎 (visual Torso merge, replaces regular fixes)")
+    parser.add_argument("--clamp", action="store_true", help="Allow changing live weights for unsupported materials")
+    parser.add_argument("--part-visibility", action="store_true", help="Opt in to separate UV0 visibility changes")
     parser.add_argument("--no-clamp", action="store_true")
+    parser.add_argument("--no-part-visibility", action="store_true",
+                        help="Keep original UV0 in normal dismemberment mode")
     parser.add_argument("--keep-gore", action="store_true")
     parser.add_argument("--no-lod", action="store_true")
     args = parser.parse_args()

@@ -1,5 +1,23 @@
 # Helldivers 2 Armor Patch Batch Fixer (HD2_Armor_Patch_Fixer)
 
+## 0.3.0 Chest event checks and layered armor
+
+Normal mode preserves live skin weights and UVs by default. Torso checks use the event node and row order for each affected cut. Missing rows require a verified Unit ID or an unambiguous compatible table in the patch. Reports separate event readiness, material information and UV edits. Use --part-visibility for optional UV0 protection and --clamp to permit live weight changes on unsupported materials.
+
+Prevent character breakup is an optional visual merge. It keeps both armor and liner layers, hides source parts and protects eligible single-tile UV0 material draws from clipping. Matching compact single-state physics chains are transferred. Unsupported state machines and conflicts stop the merge. Keep the original for recovery. The helmet is attached to the chest, so use the matching set. Check post-explosion visibility and texture sampling in game.
+
+## 0.2.3 Vertex ownership follows the Unit
+
+The Unit determines the fallback bones on a cut, regardless of weight ratios. Prevent Breakup remains a separate, opt-in merge. Remove the obsolete `--mode` argument and its value from existing commands.
+
+## 0.2.2 · Protect torso and helmet visibility
+
+Off by default in normal mode. Preserves separate armor, dismemberment and head binding. Shifts single-tile float32 UV0 V by two tiles on recognized materials to avoid UV mask clipping. The helmet change is preventive. If textures look wrong, reload the original and disable this option or pass `--no-part-visibility`. Disabling the option does not undo saved edits.
+
+**Prevent character breakup** (0.2.1, experimental, off by default). Use the checkbox or `--cli --prevent-breakup` with optional `--dry-run`. Merges matching armor in each patch into Torso by body type and hides original parts, replacing regular and LOD fixes. Visual only. Damage and physics are unchanged. Helmets stay with the outfit, so mixing gear can duplicate or remove the head. Keep an original copy to restore separate parts. Split conflicting variants into separate patches.
+
+Starting with 0.2.1, verified materials use a two-tile downward UV0 V shift to avoid clipping after a waist cut. Existing merged files can be upgraded. Only float32 V in [0, 1] is shifted. Check warnings and inspect textures in game, as non-repeating samplers may show artifacts.
+
 English | [简体中文](README.zh-CN.md)
 
 ![HD2 Dismember Guard — Before / After](docs/banner_dismember_guard.png)
@@ -15,15 +33,15 @@ A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods an
 ## Features
 
 - **Dismemberment anti-stretch (default on)**: rebuilds `bone_index[1]` (fallback bone indices) + `bone_index[2]` (`vec4_uint32` mask), skipping `MGibs` gore sections.
-- **Clamp non-BI2 shaders in `g0` (default on)**: for `alphaclip+` / `alphaclip` / `translucent` / `basic` / `emissive` / `scope` sections that have no `BI1/BI2` variants, clamps cross-cut bone indices directly in `bone_index[0]` without changing the vertex stride.
+- **Clamp non-BI2 shaders in `g0` (default off)**: for `alphaclip+` / `alphaclip` / `translucent` / `basic` / `emissive` / `scope` sections that have no `BI1/BI2` variants, clamps cross-cut bone indices directly in `bone_index[0]` without changing the vertex stride.
 - **LOD1–3 shift repair (default on)**: only when `LOD1..3` share the same vertex count and index count with `LOD0` but the bounding box shifted by more than `0.05 m`, syncs `LOD0`'s VB/IB/`BI[0]` to the shifted LODs.
 - **ZIP / Arsenal archive support**: directly scans and repairs `.patch_*` triplets inside `.zip` archives (including Arsenal-format packages and nested folders), while preserving untouched entries such as `manifest.json`, icons, directory layout, and compression method. Unrelated `.zip` files without patches are safely skipped.
 - **Batch GUI and CLI**:
   - GUI supports drag-and-drop onto the EXE / `Launch_HD2_ArmorPatchFixer.bat`, adding `.patch_*` / `.zip` files or folders, recursive scanning, separate-output or in-place mode (automatic backup to `backup_<timestamp>/`), scan-only preview, progress, stop, log saving and opening the output folder.
-  - CLI supports `--cli --dry-run`, `-r`, `-o`, `--in-place`, `--mode`, and per-fix toggles.
+  - CLI supports `--cli --dry-run`, `-r`, `-o`, `--in-place`, and per-fix toggles.
 - **Bilingual UI**: follows the system language and switches live between `中文 / EN`.
 - **Dark mode**: follows the Windows dark/light setting at startup and can be toggled in the top-right corner (`夜间 / 浅色`); the title bar follows the theme too. Uses a CJK-capable system font (prefers `Microsoft YaHei UI`).
-- **Lossless**: all other vertex attributes (`color`, `position`, `normal`, `tangent`, `bitangent`, `uv0..N`, `bone_weight`) are preserved byte-for-byte; `StreamInfo` and TOC offsets are recomputed.
+- **Vertex data** — The default anti-stretch pass preserves live weights and UVs. LOD repair, visibility protection, clamping and merging can change vertex data. Keep a copy of the original patch.
 
 ## Installation
 
@@ -63,7 +81,7 @@ A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods an
 
 ## Blender Add-on (HD2 Dismember Guard)
 
-[Download HD2 Dismember Guard 0.3.0 for Blender](https://github.com/CChusky/HD2_ArmorPatchFixer/releases/download/v0.1.2/hd2_dismember_guard_0.3.0.zip). Install the ZIP from Blender's add-on preferences and enable it.
+Choose the add-on ZIP from [GitHub Releases](https://github.com/CChusky/HD2_ArmorPatchFixer/releases). This source tree contains HD2 Dismember Guard 0.5.0. Install `hd2_dismember_guard_0.5.0.zip` in Blender's add-on preferences and enable it.
 
 - Open **3D View > Side Panel (N) > HD2 Dismember**.
 - **Auto-Fix on Patch Write** is enabled by default. Use SDKCE **Patch Archive** to apply fixes to the current patch and verify the saved file. Saving a .blend does not trigger this.
@@ -72,7 +90,7 @@ A standalone, lossless batch fixer for **Helldivers 2** armor `.patch_*` mods an
 ## Notes
 
 - Re-scanning an already fixed `.patch_*` may still report `NEEDS` because the tool re-evaluates cross-cut vertices from `bone_index[0]`; repeated runs are idempotent.
-- `alphaclip+` / `alphaclip` sections without `BI1/BI2` variants are reported as warnings and clamped in `bone_index[0]` instead.
+- Sections such as `alphaclip+` and `alphaclip` without `BI1/BI2` variants produce a warning. Editing `bone_index[0]` requires opting in with `--clamp`.
 - The batch tool shares the parser/writer core under `addon/hd2_dismember_guard/core/` with the companion HD2 Dismember Guard Blender add-on source also included in this repository.
 - If the EXE is launched from a directory with restrictive integrity/permission settings and reports `Could not create temporary directory!` or access denied, copy it to a normal folder (for example the Desktop) and run it again.
 
